@@ -1,0 +1,10 @@
+= nlint
+
+== About
+
+My attempt at understanding linters.
+Studying and copy pasting code from nix-linter and hlint.
+Licenses for both of those are included in the licenses directory.
+
+- https://github.com/Synthetica9/nix-linter
+- https://github.com/ndmitchell/hlint
