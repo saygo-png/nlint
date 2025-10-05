@@ -37,7 +37,6 @@ showIdeaJSON Idea{..} =
   dict
     $ V.fromList
       [ ("files", list $ serializeFiles files)
-      , ("decl", list $ V.map (str . showExpr') decl)
       , ("severity", str $ show severity)
       , ("hint", str hint)
       , ("startLine", showNPos span.getSpanBegin.getSourceLine)
@@ -69,6 +68,3 @@ showExpr = show . prettyNix . stripAnnotation . Fix
 
 quote :: Text -> Text
 quote t = "\"" <> t <> "\""
-
-showExpr' :: NExpr -> Text
-showExpr' = show . prettyNix

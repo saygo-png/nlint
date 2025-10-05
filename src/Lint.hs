@@ -4,7 +4,6 @@ import Data.Fix
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
-import Nix (NExpr)
 import Nix.Expr.Types.Annotated
 import Nix.Parser
 import Nix.Utils qualified as NU
@@ -19,13 +18,11 @@ newtype Options = Options
 
 newtype CheckRec = Rec {run :: NExprLoc -> Vector Idea}
 
-mkHint :: NExprLocF (Fix NExprLocF) -> Vector NExpr -> Text -> Maybe (NExprLocF (Fix NExprLocF)) -> Text -> Idea
-mkHint from@(AnnF span _) decl hint to why =
+mkHint :: NExprLocF (Fix NExprLocF) -> Text -> Maybe (NExprLocF (Fix NExprLocF)) -> Text -> Idea
+mkHint from@(AnnF span _) hint to why =
   Idea
     { files = V.singleton $ toFile span
     , -- \^ The modules the idea is for, usually a singleton.
-      decl = decl
-    , -- \^ The declarations the idea is for, usually a singleton, typically the function name, but may be a type name.
       severity = Hint
     , -- \^ The severity of the idea, e.g. 'Warning'.
       hint = hint
@@ -39,22 +36,22 @@ mkHint from@(AnnF span _) decl hint to why =
       why = why
     }
 
-universe :: (Foldable f) => Fix f -> [Fix f]
-universe x = x : concatMap universe (children x)
+universe :: (Foldable f) => Fix f -> Vector (Fix f)
+universe x = V.cons x (V.concatMap universe (children x))
   where
-    children :: (Foldable f) => Fix f -> [Fix f]
-    children = foldr (:) [] . unFix
+    children :: (Foldable f) => Fix f -> Vector (Fix f)
+    children = foldr V.cons V.empty . unFix
 
 checkEmptyLet :: NExprLoc -> Vector Idea
 checkEmptyLet e =
   case unFix e of
     wholeExpr@(NLetAnnF _ [] (Fix innerExpr)) ->
       V.singleton
-        $ mkHint wholeExpr V.empty "emptyLet" (Just innerExpr) "An empty let in does nothing"
+        $ mkHint wholeExpr "emptyLet" (Just innerExpr) "An empty let in does nothing"
     _ -> V.empty
 
 mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
-mkCheckRec base = Rec (V.concatMap base . V.fromList . universe)
+mkCheckRec base = Rec (V.concatMap base . universe)
 
 lint :: Options -> IO ()
 lint x = do

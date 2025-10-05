@@ -2,7 +2,6 @@ module Idea (Idea (..), Severity (..)) where
 
 import Data.Fix
 import Data.Vector
-import Nix (NExpr)
 import Nix.Expr.Types.Annotated
 import Path
 import Relude
@@ -13,8 +12,6 @@ data Severity = Hint | Warning
 data Idea = Idea
   { files :: Vector (Either Text (SomeBase File))
   -- ^ The modules the idea is for, usually a singleton.
-  , decl :: Vector NExpr
-  -- ^ The declarations the idea is for, usually a singleton, typically the function name, but may be a type name.
   , severity :: Severity
   -- ^ The severity of the idea, e.g. 'Warning'.
   , hint :: Text
