@@ -1,4 +1,4 @@
-module Pretty (showIdeaJSON) where
+module Pretty (showIdeasJSON) where
 
 import Data.Fix
 import Data.MonoTraversable (Element, MonoPointed (opoint), oconcatMap, ointercalate)
@@ -26,6 +26,12 @@ escapeJSON = oconcatMap escape
       | i == '\t' = "\\t"
       | otherwise = opoint i
 
+showIdeasJSON :: Vector Idea -> Text
+showIdeasJSON vec = listLn $ V.map showIdeaJSON vec
+  where
+    listLn :: Vector Text -> Text
+    listLn v = "[\n" <> ointercalate ",\n" v <> "\n]"
+
 showIdeaJSON :: Idea -> Text
 showIdeaJSON Idea{..} =
   dict
@@ -40,7 +46,7 @@ showIdeaJSON Idea{..} =
       , ("endColumn", showNPos span.getSpanEnd.getSourceColumn)
       , ("from", str $ showExpr from)
       , ("to", maybe "null" (str . showExpr) to)
-      , ("note", str why)
+      , ("why", str why)
       ]
   where
     showNPos :: NPos -> Text
@@ -55,8 +61,8 @@ showIdeaJSON Idea{..} =
       where
         delimit :: Vector Text -> Text
         delimit = ointercalate ",\n"
-        wrapInBraces t = "{\n" <> t <> "\n}"
-        mkKeyValuePair (k, v) = "  " <> quote k <> ": " <> v
+        wrapInBraces t = "  {\n" <> t <> "\n  }"
+        mkKeyValuePair (k, v) = "    " <> quote k <> ": " <> v
 
 showExpr :: NExprLocF (Fix NExprLocF) -> Text
 showExpr = show . prettyNix . stripAnnotation . Fix

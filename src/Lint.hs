@@ -1,7 +1,6 @@
 module Lint (lint, Options (..)) where
 
 import Data.Fix
-import Data.Sequences qualified as MT
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
@@ -11,8 +10,8 @@ import Nix.Parser
 import Nix.Utils qualified as NU
 import Path
 import Pretty
-import Utils
 import Relude hiding (span, universe)
+import Utils
 
 newtype Options = Options
   { file :: SomeBase File
@@ -66,4 +65,4 @@ lint x = do
       Right parse -> pure parse
       Left _ -> putStrLn "Failure when parsing" >> exitFailure
 
-  putText . MT.unlines . MT.cons "" . V.map showIdeaJSON $ (mkCheckRec checkEmptyLet).run ast
+  putTextLn . showIdeasJSON $ (mkCheckRec checkEmptyLet).run ast
