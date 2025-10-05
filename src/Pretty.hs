@@ -43,8 +43,8 @@ showIdeaJSON Idea{..} =
       , ("startColumn", showNPos span.getSpanBegin.getSourceColumn)
       , ("endLine", showNPos span.getSpanEnd.getSourceLine)
       , ("endColumn", showNPos span.getSpanEnd.getSourceColumn)
-      , ("from", str $ showExpr from)
-      , ("to", maybe "null" (str . showExpr) to)
+      , ("from", str from)
+      , ("to", maybe "null" str to)
       , ("why", str why)
       ]
   where
@@ -62,9 +62,6 @@ showIdeaJSON Idea{..} =
         delimit = ointercalate ",\n"
         wrapInBraces t = "  {\n" <> t <> "\n  }"
         mkKeyValuePair (k, v) = "    " <> quote k <> ": " <> v
-
-showExpr :: NExprLocF (Fix NExprLocF) -> Text
-showExpr = show . prettyNix . stripAnnotation . Fix
 
 quote :: Text -> Text
 quote t = "\"" <> t <> "\""

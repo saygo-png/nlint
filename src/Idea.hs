@@ -1,6 +1,5 @@
 module Idea (Idea (..), Severity (..)) where
 
-import Data.Fix
 import Data.Vector
 import Nix.Expr.Types.Annotated
 import Path
@@ -18,9 +17,9 @@ data Idea = Idea
   -- ^ The name of the hint that generated the idea, e.g. @\"Use reverse\"@.
   , span :: SrcSpan
   -- ^ The source code the idea relates to.
-  , from :: NExprLocF (Fix NExprLocF)
+  , from :: Text
   -- ^ The contents of the source code the idea relates to.
-  , to :: Maybe (NExprLocF (Fix NExprLocF))
+  , to :: Maybe Text
   -- ^ The suggested replacement
   , why :: Text
   -- ^ Notes about the effect of applying the replacement.

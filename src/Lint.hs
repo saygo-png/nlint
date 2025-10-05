@@ -11,7 +11,6 @@ import Path
 import Pretty
 import Checks
 import Relude hiding (span, universe)
-import Utils
 
 newtype Options = Options
   { file :: SomeBase File
@@ -37,4 +36,5 @@ lint x = do
       Right parse -> pure parse
       Left _ -> putStrLn "Failure when parsing" >> exitFailure
 
-  putTextLn . showIdeasJSON $ (mkCheckRec checkEmptyLet).run ast
+  -- print ast
+  putTextLn . showIdeasJSON $ (mkCheckRec removeBuiltins).run ast

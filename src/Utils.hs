@@ -1,4 +1,4 @@
-module Utils (toFile, mkHint) where
+module Utils (toFile, mkHint, showExpr) where
 
 import Data.Fix
 import Data.Vector qualified as V
@@ -8,8 +8,8 @@ import Nix.Utils qualified
 import Path
 import Relude hiding (span)
 
-mkHint :: NExprLocF (Fix NExprLocF) -> Text -> Maybe (NExprLocF (Fix NExprLocF)) -> Text -> Idea
-mkHint from@(AnnF span _) hint to why =
+mkHint :: Text -> SrcSpan -> Text -> Maybe Text -> Text -> Idea
+mkHint hint span from to why =
   Idea
     { files = V.singleton $ toFile span
     , -- \^ The modules the idea is for, usually a singleton.
@@ -33,3 +33,6 @@ toFile span =
     & \case
       Nothing -> Left "Failed to get file from srcspan"
       (Just x) -> Right x
+
+showExpr :: NExprLocF (Fix NExprLocF) -> Text
+showExpr = show . prettyNix . stripAnnotation . Fix
