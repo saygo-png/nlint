@@ -14,11 +14,11 @@
         inherit system;
       });
     eachSystem = f: nixpkgs.lib.genAttrs (import systems) (system: f pkgsFor.${system});
-    treefmtEval = eachSystem (pkgs: inputs.treefmt-nix.lib.evalModule pkgs ./treefmt.nix);
+    treefmtEval = eachSystem (pkgs: inputs.treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix);
   in {
     formatter = eachSystem (pkgs: treefmtEval.${pkgs.system}.config.build.wrapper);
     packages = eachSystem (pkgs: rec {
-      nlint = pkgs.callPackage ./package.nix {};
+      nlint = pkgs.callPackage ./nix/package.nix {};
       default = nlint;
     });
   };
