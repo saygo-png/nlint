@@ -1,6 +1,4 @@
 {
-  picker ? pkgs.fzf,
-  jsonConfig ? null,
   #################################################################################################################
   # File taken from https://github.com/haskell-nix/hnix/blob/3f334d9b5a8b1044df850167b1b459e5649868f3/default.nix #
   #################################################################################################################
@@ -77,8 +75,6 @@
   hlib = pkgs.haskell.lib;
   inherit (pkgs) lib;
 
-  hasJsonConfig = jsonConfig != null;
-
   hpkgs = pkgs.haskell.packages.${compiler};
   makeCompletions = hpkgs.generateOptparseApplicativeCompletions executableNamesToShellComplete;
 
@@ -114,8 +110,6 @@
 
     modifier = drv:
       hlib.overrideCabal drv (old: {
-        buildTools = (old.buildTools or []) ++ [pkgs.makeWrapper];
-
         configureFlags =
           (old.configureFlags or [])
           ++ lib.optional (!disableOptimization) [
@@ -125,17 +119,6 @@
             "--enable-executable-stripping"
           ]
           ++ lib.optional doTracing "--flags=tracing";
-
-        prePatch =
-          (old.prePatch or "")
-          + lib.optionalString hasJsonConfig "cp ${jsonConfig} config.json";
-
-        postInstall =
-          (old.postInstall or "")
-          + ''
-            wrapProgram $out/bin/drug \
-              --prefix PATH : ${pkgs.lib.makeBinPath [picker pkgs.libnotify]}
-          '';
 
         inherit allowInconsistentDependencies;
         inherit doCheck;
