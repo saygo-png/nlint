@@ -10,14 +10,12 @@ tested-with:     GHC ==9.8.4
 
 common common-options
   build-depends:
-    base,
     hnix ==0.17.*,
     path,
     data-fix,
     mono-traversable,
     relude,
     vector,
-    path-io,
     optparse-applicative
 
   default-language: GHC2021
@@ -27,6 +25,6 @@ common common-options
 
 executable nlint
   import: common-options
-  hs-source-dirs: . src src/commands
-  other-modules: Utils, Lint, Pretty, Idea
+  hs-source-dirs: . src
+  other-modules: Utils, Lint, Pretty, Checks, Idea
   main-is: Main.hs
