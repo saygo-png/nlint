@@ -1,6 +1,9 @@
 module Lint (lint, Options (..)) where
 
+import Checks
+import Control.Parallel.Strategies (evalTraversable, rdeepseq, runEval)
 import Data.Fix
+import Data.MonoTraversable (oconcat)
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
@@ -9,7 +12,6 @@ import Nix.Parser
 import Nix.Utils qualified as NU
 import Path
 import Pretty
-import Checks
 import Relude hiding (span, universe)
 
 newtype Options = Options
@@ -24,8 +26,14 @@ universe x = V.cons x (V.concatMap universe (children x))
     children :: (Foldable f) => Fix f -> Vector (Fix f)
     children = foldr V.cons V.empty . unFix
 
+-- mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
+-- mkCheckRec base = Rec (V.concatMap base . universe)
+
+parConcatMapVec :: (NFData b) => (a -> V.Vector b) -> V.Vector a -> V.Vector b
+parConcatMapVec f v = oconcat . runEval . evalTraversable rdeepseq $ V.map f v
+
 mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
-mkCheckRec base = Rec (V.concatMap base . universe)
+mkCheckRec base = Rec (parConcatMapVec base . universe)
 
 lint :: Options -> IO ()
 lint x = do

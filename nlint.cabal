@@ -12,6 +12,7 @@ common common-options
   build-depends:
     hnix ==0.17.*,
     path,
+    parallel,
     data-fix,
     mono-traversable,
     relude,

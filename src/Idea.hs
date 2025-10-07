@@ -1,3 +1,6 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# OPTIONS_GHC -Wno-missing-deriving-strategies #-}
+
 module Idea (Idea (..), Severity (..)) where
 
 import Data.Vector
@@ -6,7 +9,7 @@ import Path
 import Relude
 
 data Severity = Hint | Warning
-  deriving stock (Show)
+  deriving (Show, Generic, NFData)
 
 data Idea = Idea
   { files :: Vector (Either Text (SomeBase File))
@@ -24,3 +27,4 @@ data Idea = Idea
   , why :: Text
   -- ^ Notes about the effect of applying the replacement.
   }
+  deriving (Generic, NFData)
