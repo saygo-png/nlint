@@ -1,4 +1,4 @@
-module Checks (allChecks, emptyLet, removeBuiltins) where
+module Checks (allChecks) where
 
 import Data.Fix
 import Data.Vector (Vector)
@@ -14,16 +14,42 @@ infixr 1 ¢
 (¢) = V.cons
 
 allChecks :: Vector (NExprLoc -> Vector Idea)
-allChecks = removeBuiltins ¢ V.singleton emptyLet
+allChecks = globalBuiltins ¢ V.singleton emptyLet
 
-removeBuiltins :: NExprLoc -> Vector Idea
-removeBuiltins = \case
+-- https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md
+alwaysInScope :: Vector Text
+alwaysInScope =
+  "derivation"
+    ¢ "derivationStrict"
+    ¢ "abort"
+    ¢ "baseNameOf"
+    ¢ "break"
+    ¢ "dirOf"
+    ¢ "false"
+    ¢ "fetchGit"
+    ¢ "fetchMercurial"
+    ¢ "fetchTarball"
+    ¢ "fetchTree"
+    ¢ "fromTOML"
+    ¢ "import"
+    ¢ "isNull"
+    ¢ "map"
+    ¢ "null"
+    ¢ "placeholder"
+    ¢ "removeAttrs"
+    ¢ "scopedImport"
+    ¢ "throw"
+    ¢ "toString"
+    ¢ V.singleton "true"
+
+globalBuiltins :: NExprLoc -> Vector Idea
+globalBuiltins = \case
   whole@(NSelectAnn span Nothing _ (StaticKey (VarName innerAttr) :| [])) ->
     bool
       V.empty
       ( V.singleton
           $ mkHint
-            "removeBuiltins"
+            "globalBuiltins"
             span
             (showExpr $ unFix whole)
             (Just innerAttr)
@@ -31,32 +57,6 @@ removeBuiltins = \case
       )
       $ V.elem innerAttr alwaysInScope
   _ -> V.empty
-  where
-    -- https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md
-    alwaysInScope :: Vector Text
-    alwaysInScope =
-      "derivation"
-        ¢ "derivationStrict"
-        ¢ "abort"
-        ¢ "baseNameOf"
-        ¢ "break"
-        ¢ "dirOf"
-        ¢ "false"
-        ¢ "fetchGit"
-        ¢ "fetchMercurial"
-        ¢ "fetchTarball"
-        ¢ "fetchTree"
-        ¢ "fromTOML"
-        ¢ "import"
-        ¢ "isNull"
-        ¢ "map"
-        ¢ "null"
-        ¢ "placeholder"
-        ¢ "removeAttrs"
-        ¢ "scopedImport"
-        ¢ "throw"
-        ¢ "toString"
-        ¢ V.singleton "true"
 
 emptyLet :: NExprLoc -> Vector Idea
 emptyLet e =

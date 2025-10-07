@@ -1,7 +1,7 @@
 module Lint (lint, Options (..)) where
 
 import Checks
-import Control.Parallel.Strategies (evalTraversable, parMap, rdeepseq, rseq, runEval)
+import Control.Parallel.Strategies (evalTraversable, rdeepseq, runEval)
 import Data.Fix
 import Data.MonoTraversable (oconcat)
 import Data.Vector (Vector)
@@ -14,9 +14,7 @@ import Path
 import Pretty
 import Relude hiding (span, universe)
 
-newtype Options = Options
-  { file :: SomeBase File
-  }
+newtype Options = Options {file :: SomeBase File}
 
 newtype CheckRec = Rec {run :: NExprLoc -> Vector Idea}
 
@@ -30,7 +28,7 @@ parConcatMapVec :: (NFData b) => (a -> V.Vector b) -> V.Vector a -> V.Vector b
 parConcatMapVec f v = oconcat . runEval . evalTraversable rdeepseq $ V.map f v
 
 combineChecks :: Vector (NExprLoc -> Vector Idea) -> NExprLoc -> Vector Idea
-combineChecks checks expr = V.concatMap (\x -> x expr) checks
+combineChecks checks expr = foldMap ($ expr) checks
 
 mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
 mkCheckRec base = Rec (parConcatMapVec base . universe)
@@ -38,6 +36,7 @@ mkCheckRec base = Rec (parConcatMapVec base . universe)
 lint :: Options -> IO ()
 lint x = do
   let path = NU.Path $ fromSomeFile x.file
+      recursiveChecks = (.run) . mkCheckRec $ combineChecks allChecks
 
   ast <-
     parseNixFileLoc path >>= \case
@@ -45,4 +44,4 @@ lint x = do
       Left _ -> putStrLn "Failure when parsing" >> exitFailure
 
   -- print ast
-  putTextLn . showIdeasJSON $ (mkCheckRec $ combineChecks allChecks).run ast
+  putTextLn . showIdeasJSON $ recursiveChecks ast

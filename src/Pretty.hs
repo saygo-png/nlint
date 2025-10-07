@@ -1,11 +1,9 @@
 module Pretty (showIdeasJSON) where
 
-import Data.Fix
 import Data.MonoTraversable (Element, MonoPointed (opoint), oconcatMap, ointercalate)
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
-import Nix (prettyNix)
 import Nix.Expr.Types
 import Nix.Expr.Types.Annotated
 import Path (fromSomeFile)
