@@ -1,7 +1,7 @@
 module Lint (lint, Options (..)) where
 
 import Checks
-import Control.Parallel.Strategies (evalTraversable, rdeepseq, runEval)
+import Control.Parallel.Strategies (evalTraversable, parMap, rdeepseq, rseq, runEval)
 import Data.Fix
 import Data.MonoTraversable (oconcat)
 import Data.Vector (Vector)
@@ -26,11 +26,11 @@ universe x = V.cons x (V.concatMap universe (children x))
     children :: (Foldable f) => Fix f -> Vector (Fix f)
     children = foldr V.cons V.empty . unFix
 
--- mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
--- mkCheckRec base = Rec (V.concatMap base . universe)
-
 parConcatMapVec :: (NFData b) => (a -> V.Vector b) -> V.Vector a -> V.Vector b
 parConcatMapVec f v = oconcat . runEval . evalTraversable rdeepseq $ V.map f v
+
+combineChecks :: Vector (NExprLoc -> Vector Idea) -> NExprLoc -> Vector Idea
+combineChecks checks expr = V.concatMap (\x -> x expr) checks
 
 mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
 mkCheckRec base = Rec (parConcatMapVec base . universe)
@@ -45,4 +45,4 @@ lint x = do
       Left _ -> putStrLn "Failure when parsing" >> exitFailure
 
   -- print ast
-  putTextLn . showIdeasJSON $ (mkCheckRec removeBuiltins).run ast
+  putTextLn . showIdeasJSON $ (mkCheckRec $ combineChecks allChecks).run ast
