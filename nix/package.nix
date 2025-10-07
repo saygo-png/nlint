@@ -8,7 +8,7 @@
   # Example: pass --arg cabalName --arg packageRoot "./subprojectDir", or map default.nix over a list of tiples for subprojects.
   # cabalName is package resulting name: by default and on error resolves in haskellPackages.developPackage to project root directory name by default, but outside the haskellPackages.developPackage as you see below packageRoot can be different
   cabalName ? "nlint",
-  packageRoot ? pkgs.nix-gitignore.gitignoreSource [] ./.,
+  packageRoot ? pkgs.nix-gitignore.gitignoreSource [] ../.,
   # This settings expose most of the Nixpkgs Haskell.lib API: https://github.com/NixOS/nixpkgs/blob/master/pkgs/development/haskell-modules/lib.nix
   # Some of these options implicitly enable other options they require, and some counterpoint options clash, obviously
   # Don't fail at configure time if there are multiple versions of the same package in the (recursive) dependencies of the package being built. Will delay failures, if any, to compile time.
