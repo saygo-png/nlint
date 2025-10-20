@@ -16,15 +16,16 @@ infixr 0 ¢
 (¢) :: a -> Vector a -> Vector a
 (¢) = V.cons
 
-type SafeCheck = NExprLoc -> Maybe Idea
+type SafeCheck = NExprLoc -> Vector (Maybe Idea)
 
-type ExceptionCheck = NExprLoc -> Either Text (Maybe Idea)
+type ExceptionCheck = NExprLoc -> Either Text (Vector (Maybe Idea))
 
 data AnyCheck = SCheck SafeCheck | ECheck ExceptionCheck
 
 allChecks :: Vector AnyCheck
 allChecks =
   SCheck negatedBool
+    ¢ SCheck emptyInherit
     ¢ SCheck globalBuiltins
     ¢ SCheck emptyLet
     ¢ V.empty
@@ -86,50 +87,78 @@ alwaysInScope =
 --   where
 --     mkIdea s e = mkHint "etaReduce" s "from" (Just "to") "Eta reduction brings clarity and elegance"
 
--- negatedBool :: SafeCheck
--- negatedBool expr =
---   unFix expr & \case
---     (NUnaryAnn b e s) -> Just e
---      _ -> Nothing
+emptyInherit :: SafeCheck
+emptyInherit = \case
+  wholeExpr@(NLetAnn span b _) ->
+    V.singleton
+      ( bool
+          Nothing
+          (hint span wholeExpr)
+          . not
+          . null
+          $ getEmptyInherits b
+      )
+  wholeExpr@(NSetAnn span _ b) ->
+    V.singleton
+      ( bool
+          Nothing
+          (hint span wholeExpr)
+          . not
+          . null
+          $ getEmptyInherits b
+      )
+  _ -> V.singleton Nothing
+  where
+    getEmptyInherits = filter (\case (Inherit (Just _) [] _) -> True; _ -> False)
+    hint s e =
+      Just
+        $ mkHint
+          "emptyInherit"
+          s
+          (showExpr $ unFix e)
+          (Just "foo")
+          "An empty scoped inherit does nothing"
 
 negatedBool :: SafeCheck
-negatedBool node =
-  unFix node & \case
-    wholeExpr@(NUnaryAnnF span NNot (NConstantAnn _ (NBool b))) ->
-      Just
+negatedBool =
+  \case
+    wholeExpr@(NUnaryAnn span NNot (NConstantAnn _ (NBool b))) ->
+      V.singleton
+        . Just
         $ mkHint
           "negatedBool"
           span
-          (showExpr wholeExpr)
+          (showExpr $ unFix wholeExpr)
           (Just . toLower . show $ not b)
           ((quote . toLower . show $ not b) <> " is clearer")
-    _ -> Nothing
+    _ -> V.singleton Nothing
 
 globalBuiltins :: SafeCheck
 globalBuiltins = \case
-  whole@(NSelectAnn span Nothing _ (StaticKey (VarName innerAttr) :| [])) ->
-    bool
-      Nothing
-      ( Just
-          $ mkHint
-            "globalBuiltins"
-            span
-            (showExpr $ unFix whole)
-            (Just innerAttr)
-            ("`builtins` not needed because `" <> innerAttr <> "` is in the global scope")
-      )
-      $ V.elem innerAttr alwaysInScope
-  _ -> Nothing
+  whole@(NSelectAnn span Nothing (NSymAnn _ (VarName outerSet)) (StaticKey (VarName innerAttr) :| [])) ->
+    V.singleton
+      $ bool
+        Nothing
+        ( Just
+            $ mkHint
+              "globalBuiltins"
+              span
+              (showExpr $ unFix whole)
+              (Just innerAttr)
+              (unwords [quoteC outerSet, "not needed because", quoteC innerAttr, "is in the global scope"])
+        )
+        (V.elem innerAttr alwaysInScope && outerSet == "builtins")
+  _ -> V.singleton Nothing
 
 emptyLet :: SafeCheck
-emptyLet node =
-  unFix node & \case
-    wholeExpr@(NLetAnnF span [] (Fix innerExpr@(AnnF spanInner _))) ->
-      Just
-        $ mkHint
-          "emptyLet"
-          (span{getSpanEnd = spanInner.getSpanBegin})
-          (unwords . words $ showExpr wholeExpr)
-          (Just (showExpr innerExpr))
-          "An empty let in does nothing"
-    _ -> Nothing
+emptyLet = \case
+  wholeExpr@(NLetAnn span [] (Fix innerExpr@(AnnF spanInner _))) ->
+    V.singleton
+      . Just
+      $ mkHint
+        "emptyLet"
+        (span{getSpanEnd = spanInner.getSpanBegin})
+        (unwords . words . showExpr $ unFix wholeExpr)
+        (Just (showExpr innerExpr))
+        "An empty let in does nothing"
+  _ -> V.singleton Nothing

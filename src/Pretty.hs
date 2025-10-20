@@ -1,4 +1,4 @@
-module Pretty (showIdeasJSON, quote) where
+module Pretty (showIdeasJSON, quote, quoteC) where
 
 import Data.MonoTraversable (Element, MonoPointed (opoint), oconcatMap, ointercalate)
 import Data.Vector (Vector)
@@ -62,3 +62,6 @@ showIdeaJSON Idea{..} =
 
 quote :: Text -> Text
 quote t = "\"" <> t <> "\""
+
+quoteC :: Text -> Text
+quoteC t = "`" <> t <> "`"

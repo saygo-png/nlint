@@ -17,7 +17,7 @@ import Relude hiding (span, universe)
 
 newtype Options = Options {file :: SomeBase File}
 
-newtype CheckRec = Rec {run :: NExprLoc -> Vector (Either Text Idea)}
+newtype CheckRec = Rec {run :: NExprLoc -> Vector (Either Text (Vector Idea))}
 
 universe :: (Foldable f) => Fix f -> Vector (Fix f)
 universe x = V.cons x (V.concatMap universe (children x))
@@ -28,18 +28,18 @@ universe x = V.cons x (V.concatMap universe (children x))
 parConcatMapVec :: (NFData b) => (a -> V.Vector b) -> V.Vector a -> V.Vector b
 parConcatMapVec f v = oconcat . runEval . evalTraversable rdeepseq $ V.map f v
 
-combineChecks :: Vector AnyCheck -> NExprLoc -> Vector (Either Text Idea)
+combineChecks :: Vector AnyCheck -> NExprLoc -> Vector (Either Text (Vector Idea))
 combineChecks checks expr =
   V.concatMap
     ( \case
-        SCheck y -> maybe V.empty (V.singleton . Right) (y expr)
-        ECheck y -> case y expr of
+        SCheck x -> V.singleton . Right $ V.concatMap (maybe V.empty V.singleton) (x expr)
+        ECheck x -> case x expr of
           Left t -> V.singleton (Left t)
-          Right ideas -> maybe V.empty (V.singleton . Right) ideas
+          Right ideas -> V.singleton . Right $ V.concatMap (maybe V.empty V.singleton) ideas
     )
     checks
 
-mkCombinedRec :: (NExprLoc -> Vector (Either Text Idea)) -> CheckRec
+mkCombinedRec :: (NExprLoc -> Vector (Either Text (Vector Idea))) -> CheckRec
 mkCombinedRec base = Rec (parConcatMapVec base . universe)
 
 lint :: Options -> IO ()
@@ -57,7 +57,7 @@ lint x = do
       <$> V.mapM
         ( \case
             Left t -> hPutStrLn stderr t >> pure V.empty
-            Right i -> pure (V.singleton i)
+            Right i -> pure i
         )
         (recursiveChecks ast)
 

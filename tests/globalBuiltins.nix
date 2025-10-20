@@ -1,7 +1,8 @@
-{
+lib: {
   foobar = [
     map
     "builtins.map"
+    lib.map
     builtins.derivation
     builtins.derivationStrict
     builtins.abort
