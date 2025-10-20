@@ -3,7 +3,6 @@
 
 module Idea (Idea (..), Severity (..)) where
 
-import Data.Vector
 import Nix.Expr.Types.Annotated
 import Path
 import Relude
@@ -12,7 +11,7 @@ data Severity = Hint | Warning
   deriving (Show, Generic, NFData)
 
 data Idea = Idea
-  { files :: Vector (Either Text (SomeBase File))
+  { file :: Either Text (SomeBase File)
   -- ^ The modules the idea is for, usually a singleton.
   , severity :: Severity
   -- ^ The severity of the idea, e.g. 'Warning'.

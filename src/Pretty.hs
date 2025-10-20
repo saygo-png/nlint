@@ -1,4 +1,4 @@
-module Pretty (showIdeasJSON) where
+module Pretty (showIdeasJSON, quote) where
 
 import Data.MonoTraversable (Element, MonoPointed (opoint), oconcatMap, ointercalate)
 import Data.Vector (Vector)
@@ -34,7 +34,7 @@ showIdeaJSON :: Idea -> Text
 showIdeaJSON Idea{..} =
   dict
     $ V.fromList
-      [ ("files", list $ serializeFiles files)
+      [ ("files", serializeFile file)
       , ("severity", str $ show severity)
       , ("hint", str hint)
       , ("startLine", showNPos span.getSpanBegin.getSourceLine)
@@ -49,9 +49,8 @@ showIdeaJSON Idea{..} =
     showNPos :: NPos -> Text
     showNPos = show . unPos . coerce
 
-    serializeFiles = V.map . either id $ str . fromString . fromSomeFile
+    serializeFile = either id $ str . fromString . fromSomeFile
     str = quote . escapeJSON
-    list xs = "[" <> ointercalate "," xs <> "]"
 
     dict :: Vector (Text, Text) -> Text
     dict vec = wrapInBraces $ delimit (V.map mkKeyValuePair vec)

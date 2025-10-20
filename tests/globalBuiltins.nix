@@ -1,26 +1,28 @@
 {
   foobar = [
-   builtins.derivation
-   builtins.derivationStrict
-   builtins.abort
-   builtins.baseNameOf
-   builtins.break
-   builtins.dirOf
-   builtins.false
-   builtins.fetchGit
-   builtins.fetchMercurial
-   builtins.fetchTarball
-   builtins.fetchTree
-   builtins.fromTOML
-   builtins.import
-   builtins.isNull
-   builtins.map
-   builtins.null
-   builtins.placeholder
-   builtins.removeAttrs
-   builtins.scopedImport
-   builtins.throw
-   builtins.toString
-   builtins.true
+    map
+    "builtins.map"
+    builtins.derivation
+    builtins.derivationStrict
+    builtins.abort
+    builtins.baseNameOf
+    builtins.break
+    builtins.dirOf
+    builtins.false
+    builtins.fetchGit
+    builtins.fetchMercurial
+    builtins.fetchTarball
+    builtins.fetchTree
+    builtins.fromTOML
+    builtins.import
+    builtins.isNull
+    builtins.map
+    builtins.null
+    builtins.placeholder
+    builtins.removeAttrs
+    builtins.scopedImport
+    builtins.throw
+    builtins.toString
+    builtins.true
   ];
 }

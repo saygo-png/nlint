@@ -4,6 +4,7 @@ import Checks
 import Control.Parallel.Strategies (evalTraversable, rdeepseq, runEval)
 import Data.Fix
 import Data.MonoTraversable (oconcat)
+import Data.Text.IO (hPutStrLn)
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
@@ -16,7 +17,7 @@ import Relude hiding (span, universe)
 
 newtype Options = Options {file :: SomeBase File}
 
-newtype CheckRec = Rec {run :: NExprLoc -> Vector Idea}
+newtype CheckRec = Rec {run :: NExprLoc -> Vector (Either Text Idea)}
 
 universe :: (Foldable f) => Fix f -> Vector (Fix f)
 universe x = V.cons x (V.concatMap universe (children x))
@@ -27,21 +28,37 @@ universe x = V.cons x (V.concatMap universe (children x))
 parConcatMapVec :: (NFData b) => (a -> V.Vector b) -> V.Vector a -> V.Vector b
 parConcatMapVec f v = oconcat . runEval . evalTraversable rdeepseq $ V.map f v
 
-combineChecks :: Vector (NExprLoc -> Vector Idea) -> NExprLoc -> Vector Idea
-combineChecks checks expr = foldMap ($ expr) checks
+combineChecks :: Vector AnyCheck -> NExprLoc -> Vector (Either Text Idea)
+combineChecks checks expr =
+  V.concatMap
+    ( \case
+        SCheck y -> maybe V.empty (V.singleton . Right) (y expr)
+        ECheck y -> case y expr of
+          Left t -> V.singleton (Left t)
+          Right ideas -> maybe V.empty (V.singleton . Right) ideas
+    )
+    checks
 
-mkCheckRec :: (NExprLoc -> Vector Idea) -> CheckRec
-mkCheckRec base = Rec (parConcatMapVec base . universe)
+mkCombinedRec :: (NExprLoc -> Vector (Either Text Idea)) -> CheckRec
+mkCombinedRec base = Rec (parConcatMapVec base . universe)
 
 lint :: Options -> IO ()
 lint x = do
   let path = NU.Path $ fromSomeFile x.file
-      recursiveChecks = (.run) . mkCheckRec $ combineChecks allChecks
+      recursiveChecks = (.run) . mkCombinedRec $ combineChecks allChecks
 
   ast <-
     parseNixFileLoc path >>= \case
       Right parse -> pure parse
       Left _ -> putStrLn "Failure when parsing" >> exitFailure
 
-  -- print ast
-  putTextLn . showIdeasJSON $ recursiveChecks ast
+  ideas <-
+    oconcat
+      <$> V.mapM
+        ( \case
+            Left t -> hPutStrLn stderr t >> pure V.empty
+            Right i -> pure (V.singleton i)
+        )
+        (recursiveChecks ast)
+
+  putTextLn $ showIdeasJSON ideas
