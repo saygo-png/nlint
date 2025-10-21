@@ -1,14 +1,14 @@
 module Checks (allChecks, AnyCheck (..)) where
 
 import Data.Fix
-import Data.Text (toLower)
+import Data.Text (replace, toLower)
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
 import Nix
-import Nix.Atoms (NAtom (NBool))
+import Nix.Atoms (NAtom (NBool, NNull))
 import Pretty
-import Relude hiding (span)
+import Relude hiding (span, universe)
 import Utils
 
 infixr 0 ¢
@@ -28,6 +28,7 @@ allChecks =
     ¢ SCheck emptyInherit
     ¢ SCheck globalBuiltins
     ¢ SCheck emptyLet
+    ¢ SCheck useRaw
     ¢ V.empty
 
 -- https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md
@@ -86,6 +87,51 @@ alwaysInScope =
 --     _ -> Nothing
 --   where
 --     mkIdea s e = mkHint "etaReduce" s "from" (Just "to") "Eta reduction brings clarity and elegance"
+
+useRaw :: SafeCheck
+useRaw = \case
+  (NSetAnn _ _ b) ->
+    let
+      isSettingsSet :: Binding NExprLoc -> Bool
+      isSettingsSet (NamedVar (StaticKey (VarName "settings") :| []) _ _) = True
+      isSettingsSet _ = False
+
+      extractBindings :: NExprLoc -> Vector (Binding NExprLoc)
+      extractBindings (NSetAnn _ _ bindings) = V.fromList bindings
+      extractBindings _ = V.empty
+
+      settingsBinds :: Vector (Binding NExprLoc)
+      settingsBinds =
+        V.concatMap extractBindings
+          . V.concat
+          $ foldMap universe
+          <$> filter isSettingsSet b
+
+      suggest startPos span from attrKey attr value =
+        Just
+          $ mkHint
+            "useRaw"
+            span{getSpanBegin = startPos}
+            (showBinding from stripAnnotation)
+            (Just . replace ";" "" $ showBinding (NamedVar path value nullPos) id)
+            "This gets filtered during Lua generation"
+        where
+          showBinding bi f = show . prettyBind $ fmap (leastPrecedence . prettyNix . f) bi
+          path = StaticKey (VarName attrKey) :| [StaticKey (VarName attr)]
+
+      makeHint = \case
+        w@(NamedVar (StaticKey (VarName k) :| []) val startPos) -> case val of
+          (NListAnn s []) -> suggest' s w k "__empty" . Fix $ NSet NonRecursive []
+          v@(NSetAnn s _ []) -> suggest' s w k "__empty" $ stripAnnotation v
+          v@(NStrAnn s (DoubleQuoted [Plain "nil"])) -> suggest' s w k "__raw" $ stripAnnotation v
+          (NConstantAnn s NNull) -> suggest' s w k "__raw" (Fix (NStr (DoubleQuoted [Plain "nil"])))
+          _ -> Nothing
+          where
+            suggest' = suggest startPos
+        _ -> Nothing
+     in
+      V.map makeHint settingsBinds
+  _ -> V.singleton Nothing
 
 emptyInherit :: SafeCheck
 emptyInherit = \case
