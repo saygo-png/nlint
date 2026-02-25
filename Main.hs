@@ -6,6 +6,7 @@ import Options.Applicative.Types (readerAsk)
 import Path
 import Relude
 
+
 parsePath :: ReadM (SomeBase File)
 parsePath = do
   pathStr <- readerAsk
@@ -15,6 +16,9 @@ parsePath = do
 
 parserInfo :: ParserInfo Options
 parserInfo = info (helper <*> parseOptions) (progDesc "Lints a Nix file")
+
+findUnique :: [Int] -> Int
+findUnique = foldl div 0
 
 parseOptions :: Parser Options
 parseOptions =
