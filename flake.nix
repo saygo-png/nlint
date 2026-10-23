@@ -1,38 +1,45 @@
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     treefmt-nix.url = "github:numtide/treefmt-nix";
+    niceHaskell = {
+      url = "github:saygo-png/nice-nixpkgs-haskell";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        systems.follows = "systems";
+        treefmt-nix.follows = "treefmt-nix";
+      };
+    };
+    systems = {
+      url = "path:./nix/systems.nix";
+      flake = false;
+    };
   };
 
   outputs = {
     nixpkgs,
+    niceHaskell,
     systems,
     ...
   } @ inputs: let
-    pkgsFor = nixpkgs.lib.genAttrs (import systems) (system:
-      import nixpkgs {
-        inherit system;
-      });
-    eachSystem = f: nixpkgs.lib.genAttrs (import systems) (system: f pkgsFor.${system});
+    pkgsFor = nixpkgs.lib.genAttrs (import systems) (system: import nixpkgs {inherit system;});
+    eachSystem = f: nixpkgs.lib.genAttrs (import systems) (system: f system pkgsFor.${system});
     treefmtEval = eachSystem (pkgs: inputs.treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix);
   in {
-    formatter = eachSystem (pkgs: treefmtEval.${pkgs.system}.config.build.wrapper);
-    packages = eachSystem (pkgs: rec {
-      nlint = pkgs.callPackage ./nix/package.nix {};
+    formatter = eachSystem (system: _: treefmtEval.${system}.config.build.wrapper);
+    packages = eachSystem (system: pkgs: rec {
+      nlint = pkgs.callPackage ./nix/package.nix {niceHaskell = niceHaskell.outputs.niceHaskell.${system};};
       default = nlint;
     });
-    devShells = eachSystem (pkgs: {
+    devShells = eachSystem (_: pkgs: {
       default = pkgs.mkShell {
-        packages = with pkgs; [
-          pkg-config
-          libsodium
-          zlib
-          haskell.compiler.ghc948
-          (haskell-language-server.override {supportedGhcVersions = ["948"];})
+        packages = [
+          pkgs.pkg-config
+          pkgs.libsodium
+          pkgs.zlib
+          pkgs.haskellPackages.ghc
+          pkgs.haskell-language-server
         ];
-        shellHook = ''
-          export CABAL_DIR="$XDG_CONFIG_HOME/cabal"
-        '';
       };
     });
   };

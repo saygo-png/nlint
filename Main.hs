@@ -18,7 +18,7 @@ parserInfo :: ParserInfo Options
 parserInfo = info (helper <*> parseOptions) (progDesc "Lints a Nix file")
 
 findUnique :: [Int] -> Int
-findUnique = foldl div 0
+findUnique = foldl' div 0
 
 parseOptions :: Parser Options
 parseOptions =
