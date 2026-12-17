@@ -130,7 +130,7 @@ delete target why = suggest target why [remove target]
 unwrap :: Expr -> Expr -> Text -> Lint ()
 unwrap outer inner why = suggest outer why [removeKeepingComments (outer `upTo` inner), removeKeepingComments (afterEnd inner outer)]
   where
-    afterEnd a b = Range <$> ((.end) <$> extent a) <*> ((.end) <$> range b)
+    afterEnd a b = Range . ((.end)) <$> extent a <*> ((.end) <$> range b)
 
 -- | Reports the target, without a suggestion.
 report :: (Located a) => a -> Text -> Lint ()
@@ -238,7 +238,7 @@ codeRuns src r = go (skipTrivia src r.begin)
       | i >= r.end = []
       | otherwise = let j = min r.end (i + max 1 (codeLength (slice src i r.end))) in Range i j : go (skipTrivia src j)
     -- Up to whitespace or a comment.
-    codeLength = byteLength . fst . T.breakOn "/*" . T.takeWhile (\c -> not (isSpace c || c == '#'))
+    codeLength = byteLength . fst . T.breakOn "/*" . T.takeWhile (\c -> not (isSpace c) && (c /= '#'))
 
 -- * Places
 
@@ -293,11 +293,11 @@ token' begin token = do
 
 -- | From the start of one to the end of the other, which is inside it or after it.
 through :: (Located a, Located b) => a -> b -> Lint Range
-through a b = Range <$> ((.begin) <$> range a) <*> ((.end) <$> extent b)
+through a b = (Range . ((.begin)) <$> range a) <*> ((.end) <$> extent b)
 
 -- | From the start of one to the start of the other, which is inside it or after it.
 upTo :: (Located a, Located b) => a -> b -> Lint Range
-upTo a b = Range <$> ((.begin) <$> range a) <*> ((.begin) <$> extent b)
+upTo a b = (Range . ((.begin)) <$> range a) <*> ((.begin) <$> extent b)
 
 -- | The formal of a lambda like @{ a, b ? 1 }: body@, with its default and a comma, for removing it.
 formal :: Expr -> Text -> Lint Range
