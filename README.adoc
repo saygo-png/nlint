@@ -27,6 +27,7 @@ nlint --nixvim FILE...       # also run the checks for nixvim configurations
 ----
 
 Exits with 1 when an idea is left or a file fails to parse.
+The JSON is on one line; pipe it to `jq` to read it.
 Lines and columns count from 1, and a column is a character.
 
 == Checks

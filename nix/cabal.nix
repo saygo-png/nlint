@@ -1,5 +1,5 @@
-{ mkDerivation, aeson, aeson-pretty, base, bytestring, containers
-, filepath, lib, nixon_ffi, optparse-applicative, parallel, relude
+{ mkDerivation, base, bytestring, containers, filepath, lib
+, microaeson, nixon_ffi, optparse-applicative, parallel, relude
 , tasty, tasty-bench, tasty-golden, tasty-hunit, tasty-quickcheck
 , text, vector
 }:
@@ -10,8 +10,7 @@ mkDerivation {
   isLibrary = true;
   isExecutable = true;
   libraryHaskellDepends = [
-    aeson aeson-pretty base bytestring containers parallel relude text
-    vector
+    base bytestring containers microaeson parallel relude text vector
   ];
   librarySystemDepends = [ nixon_ffi ];
   executableHaskellDepends = [ base optparse-applicative relude ];

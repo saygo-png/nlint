@@ -58,11 +58,10 @@ library
   -- Nixon's C library, the parser.
   extra-libraries: nixon_ffi
   build-depends:
-    aeson,
-    aeson-pretty,
     base >=4.7 && <5,
     bytestring,
     containers,
+    microaeson,
     parallel,
     text >=2.0,
     vector,

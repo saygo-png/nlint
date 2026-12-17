@@ -6,8 +6,7 @@ module Lint (lintText, lintFile, lintFiles, Linted (..), checksFor, ideasJSON) w
 import Check (Check, context, runChecks)
 import Checks
 import Control.Parallel.Strategies (parList, parListChunk, rdeepseq, withStrategy)
-import Data.Aeson (Value, object, (.=))
-import Data.Aeson.Encode.Pretty (Config (..), Indent (..), defConfig, encodePretty')
+import Data.Aeson.Micro (Value, encode, object, (.=))
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Text qualified as T
 import Fix
@@ -65,15 +64,15 @@ lintFile checks fixing path input = do
 lintFiles :: [Check] -> Bool -> [(FilePath, Text)] -> [Either Text Linted]
 lintFiles checks fixing = withStrategy (parList rdeepseq) . map (uncurry (lintFile checks fixing))
 
--- | The ideas of the files as JSON.
+-- | The ideas of the files as JSON, on one line.
 ideasJSON :: [(FilePath, Idea)] -> LByteString
-ideasJSON = encodePretty' defConfig{confIndent = Spaces 2} . map (uncurry ideaJSON)
+ideasJSON = encode . map (uncurry ideaJSON)
 
 -- | An idea in a file, as it's printed.
 ideaJSON :: FilePath -> Idea -> Value
 ideaJSON file i =
   object
-    [ "file" .= file
+    [ "file" .= toText file
     , "severity" .= ("Hint" :: Text)
     , "hint" .= i.hint
     , "startLine" .= i.begin.line
