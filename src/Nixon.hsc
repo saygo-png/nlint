@@ -2,6 +2,7 @@
 
 -- | Nixon, a Nix parser written in Rust, through its C library.
 -- It gives a lossless syntax tree: every token, whitespace and comments included.
+-- The layout of its structs and its constants come from nixon.h, through hsc2hs.
 module Nixon (
   Tree (..),
   Kind,
@@ -17,6 +18,8 @@ import Data.Text.Foreign qualified as T
 import Foreign (Ptr, alloca, allocaBytes, castPtr, peek, peekByteOff)
 import Foreign.C (CSize (..))
 import Relude
+
+#include "nixon.h"
 
 -- | A syntax tree, as arrays indexed by element: every node and token.
 -- The root is element 0. Offsets are UTF-8 bytes.
@@ -35,7 +38,8 @@ type Kind = Word8
 
 data Document
 
-foreign import capi unsafe "nixon.h nixon_parse" nixonParse :: Ptr Word8 -> CSize -> Ptr (Ptr Document) -> IO Word8
+-- Safe, as it takes a while: unsafe calls hold up garbage collection on the other threads.
+foreign import capi safe "nixon.h nixon_parse" nixonParse :: Ptr Word8 -> CSize -> Ptr (Ptr Document) -> IO Word8
 
 foreign import capi unsafe "nixon.h nixon_document_free" nixonFree :: Ptr Document -> IO ()
 
@@ -52,7 +56,7 @@ foreign import capi unsafe "nixon.h nixon_document_diagnostic" diagnostic :: Ptr
 parse :: Text -> IO (Either [(Int, Text)] Tree)
 parse text = T.withCStringLen text $ \(source, len) -> alloca $ \out -> do
   status <- nixonParse (castPtr source) (fromIntegral len) out
-  if status /= 0
+  if status /= #{const NIXON_STATUS_OK}
     then pure (Left [(0, "nixon could not parse this, status " <> show status)])
     else do
       doc <- peek out
@@ -62,17 +66,17 @@ parse text = T.withCStringLen text $ \(source, len) -> alloca $ \out -> do
       errors <- filter isSyntaxError <$> diagnostics doc
       if null errors then Right <$> tree doc else pure (Left [(offset, message) | (_, offset, message) <- errors])
     -- Unexpected tokens, end of file, invalid tokens, trailing input, too deep, and disabled features.
-    isSyntaxError (kind, _, _) = kind <= 5
+    isSyntaxError (kind, _, _) = kind <= #{const NIXON_DIAGNOSTIC_EXPERIMENTAL_FEATURE_DISABLED}
 
 diagnostics :: Ptr Document -> IO [(Word8, Int, Text)]
 diagnostics doc = do
   n <- fromIntegral <$> diagnosticCount doc :: IO Int
-  allocaBytes 32 $ \d -> forM [0 .. n - 1] $ \i -> do
+  allocaBytes #{size NixonDiagnostic} $ \d -> forM [0 .. n - 1] $ \i -> do
     _ <- diagnostic doc (fromIntegral i) d
-    kind <- peekByteOff d 0
-    start <- peekByteOff d 4 :: IO Word32
-    message <- peekByteOff d 16
-    len <- peekByteOff d 24 :: IO CSize
+    kind <- #{peek NixonDiagnostic, kind} d
+    start <- #{peek NixonDiagnostic, start} d :: IO Word32
+    message <- #{peek NixonDiagnostic, message.data} d
+    len <- #{peek NixonDiagnostic, message.len} d :: IO CSize
     text <- T.peekCStringLen (message, fromIntegral len)
     pure (kind, fromIntegral start, text)
 
@@ -85,14 +89,14 @@ tree doc = do
   firstChild <- newArray_ (0, n - 1) :: IO (IOUArray Int Int)
   nextSibling <- newArray_ (0, n - 1) :: IO (IOUArray Int Int)
   let link :: Word32 -> Int
-      link i = if i == maxBound then -1 else fromIntegral i
-  allocaBytes 24 $ \el -> for_ [0 .. n - 1] $ \i -> do
+      link i = if i == #{const NIXON_ELEMENT_NONE} then -1 else fromIntegral i
+  allocaBytes #{size NixonElement} $ \el -> for_ [0 .. n - 1] $ \i -> do
     _ <- element doc (fromIntegral i) el
-    writeArray kinds i =<< peekByteOff el 0
-    writeArray starts i . fromIntegral =<< (peekByteOff el 4 :: IO Word32)
-    writeArray ends i . fromIntegral =<< (peekByteOff el 8 :: IO Word32)
-    writeArray firstChild i . link =<< peekByteOff el 16
-    writeArray nextSibling i . link =<< peekByteOff el 20
+    writeArray kinds i =<< #{peek NixonElement, kind} el
+    writeArray starts i . fromIntegral =<< (#{peek NixonElement, start} el :: IO Word32)
+    writeArray ends i . fromIntegral =<< (#{peek NixonElement, end} el :: IO Word32)
+    writeArray firstChild i . link =<< #{peek NixonElement, first_child} el
+    writeArray nextSibling i . link =<< #{peek NixonElement, next_sibling} el
   Tree <$> freeze kinds <*> freeze starts <*> freeze ends <*> freeze firstChild <*> freeze nextSibling
 
 -- | The elements right inside the element, tokens included.
@@ -103,4 +107,4 @@ children t i = go (t.firstChild ! i)
 
 -- | Whitespace and comments.
 isTrivia :: Kind -> Bool
-isTrivia k = k >= 2 && k <= 5
+isTrivia k = k >= #{const NIXON_SYNTAX_WHITESPACE} && k <= #{const NIXON_SYNTAX_DOC_COMMENT}

@@ -10,6 +10,8 @@ import Relude
 import Source
 import Syntax hiding (children)
 
+#include "nixon.h"
+
 -- | The expression in the source, or its syntax errors as byte offsets and messages.
 -- Only calling nixon is IO; turning its tree into an @Expr@ is pure.
 parse :: Source -> IO (Either [(Int, Text)] Expr)
@@ -158,42 +160,42 @@ formals d items = [formal f prev next | (prev, f, next) <- zip3 (Nothing : map J
       where
         cs = children d f
 
--- The kinds of nixon.h's NIXON_SYNTAX_ constants that parsing looks at.
+-- The kinds parsing looks at, from nixon.h's NIXON_SYNTAX_ constants.
 pattern KIdentifier, KUri, KOrKeyword, KRecKeyword, KComma, KColon, KEllipsis, KStringFragment :: Kind
-pattern KIdentifier = 6
-pattern KStringFragment = 9
-pattern KUri = 13
-pattern KRecKeyword = 21
-pattern KOrKeyword = 23
-pattern KComma = 33
-pattern KColon = 35
-pattern KEllipsis = 38
+pattern KIdentifier = #{const NIXON_SYNTAX_IDENTIFIER}
+pattern KStringFragment = #{const NIXON_SYNTAX_STRING_FRAGMENT}
+pattern KUri = #{const NIXON_SYNTAX_URI}
+pattern KRecKeyword = #{const NIXON_SYNTAX_REC_KEYWORD}
+pattern KOrKeyword = #{const NIXON_SYNTAX_OR_KEYWORD}
+pattern KComma = #{const NIXON_SYNTAX_COMMA}
+pattern KColon = #{const NIXON_SYNTAX_COLON}
+pattern KEllipsis = #{const NIXON_SYNTAX_ELLIPSIS}
 
 pattern KRoot, KErrorNode, KLiteral, KString, KInterpolation, KPathExpression, KParenthesized, KList, KAttributeSet :: Kind
-pattern KRoot = 59
-pattern KErrorNode = 60
-pattern KLiteral = 61
-pattern KString = 62
-pattern KInterpolation = 63
-pattern KPathExpression = 64
-pattern KParenthesized = 65
-pattern KList = 66
-pattern KAttributeSet = 67
+pattern KRoot = #{const NIXON_SYNTAX_ROOT}
+pattern KErrorNode = #{const NIXON_SYNTAX_ERROR_NODE}
+pattern KLiteral = #{const NIXON_SYNTAX_LITERAL}
+pattern KString = #{const NIXON_SYNTAX_STRING}
+pattern KInterpolation = #{const NIXON_SYNTAX_INTERPOLATION}
+pattern KPathExpression = #{const NIXON_SYNTAX_PATH_EXPRESSION}
+pattern KParenthesized = #{const NIXON_SYNTAX_PARENTHESIZED}
+pattern KList = #{const NIXON_SYNTAX_LIST}
+pattern KAttributeSet = #{const NIXON_SYNTAX_ATTRIBUTE_SET}
 
 pattern KBinding, KAttributePath, KInherit, KLetIn, KLegacyLet, KIfThenElse, KLambda :: Kind
-pattern KBinding = 68
-pattern KAttributePath = 69
-pattern KInherit = 70
-pattern KLetIn = 71
-pattern KLegacyLet = 72
-pattern KIfThenElse = 73
-pattern KLambda = 76
+pattern KBinding = #{const NIXON_SYNTAX_BINDING}
+pattern KAttributePath = #{const NIXON_SYNTAX_ATTRIBUTE_PATH}
+pattern KInherit = #{const NIXON_SYNTAX_INHERIT}
+pattern KLetIn = #{const NIXON_SYNTAX_LET_IN}
+pattern KLegacyLet = #{const NIXON_SYNTAX_LEGACY_LET}
+pattern KIfThenElse = #{const NIXON_SYNTAX_IF_THEN_ELSE}
+pattern KLambda = #{const NIXON_SYNTAX_LAMBDA}
 
 pattern KFormalSet, KFormal, KApply, KSelect, KHasAttribute, KUnaryOperation, KBinaryOperation :: Kind
-pattern KFormalSet = 77
-pattern KFormal = 78
-pattern KApply = 79
-pattern KSelect = 80
-pattern KHasAttribute = 81
-pattern KUnaryOperation = 82
-pattern KBinaryOperation = 83
+pattern KFormalSet = #{const NIXON_SYNTAX_FORMAL_SET}
+pattern KFormal = #{const NIXON_SYNTAX_FORMAL}
+pattern KApply = #{const NIXON_SYNTAX_APPLY}
+pattern KSelect = #{const NIXON_SYNTAX_SELECT}
+pattern KHasAttribute = #{const NIXON_SYNTAX_HAS_ATTRIBUTE}
+pattern KUnaryOperation = #{const NIXON_SYNTAX_UNARY_OPERATION}
+pattern KBinaryOperation = #{const NIXON_SYNTAX_BINARY_OPERATION}

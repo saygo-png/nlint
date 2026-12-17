@@ -3,7 +3,6 @@ module Main (main) where
 
 import Check (Check)
 import Data.Text qualified as T
-import Data.Text.Unsafe qualified as T
 import Idea
 import Lint
 import Relude
@@ -29,7 +28,7 @@ main = do
       , testProperty "position counts lines and characters" . forAll (toText <$> listOf (elements "a \t\nä")) $ \t ->
           let src = mkSource t
               expected before = Pos (1 + T.count "\n" before) (1 + T.length (T.takeWhileEnd (/= '\n') before))
-           in conjoin [position src (T.lengthWord8 (T.take n t)) === expected (T.take n t) | n <- [0 .. T.length t]]
+           in conjoin [position src (byteLength (T.take n t)) === expected (T.take n t) | n <- [0 .. T.length t]]
       ]
 
 -- | tests/NAME.golden holds the ideas found in tests/NAME.nix and the file after fixing.

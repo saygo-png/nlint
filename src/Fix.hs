@@ -4,9 +4,9 @@ module Fix (attempts, applyEdits) where
 
 import Data.Char (isSpace)
 import Data.Text qualified as T
-import Data.Text.Unsafe (dropWord8, lengthWord8, takeWord8)
 import Idea
 import Relude hiding (span)
+import Source (byteLength, dropBytes, takeBytes)
 
 -- | The texts to try in a round of fixes, best first, with the ideas each one fixes:
 -- every fixable idea whose edits don't overlap another's, then each on its own,
@@ -22,9 +22,9 @@ attempts txt ideas
 applyEdits :: Text -> [Edit] -> Text
 applyEdits txt = T.concat . go 0 . sortOn (.begin)
   where
-    go pos [] = [dropWord8 pos txt]
+    go pos [] = [dropBytes pos txt]
     go pos (e : es) = slice pos e.begin : e.replacement : go e.end es
-    slice a b = takeWord8 (b - a) (dropWord8 a txt)
+    slice a b = takeBytes (b - a) (dropBytes a txt)
 
 -- | Greedily keeps fixable ideas whose edits don't overlap the ones kept before.
 -- Earlier ideas win, outer ones before inner ones that start at the same place.
@@ -49,18 +49,18 @@ tidyIdea txt i = if overlapping tidied then i else i{edits = tidied}
 tidyDeletion :: Text -> Edit -> Edit
 tidyDeletion txt e
   | not (T.null e.replacement) = e
-  | ownLine = Edit lineStart (min (lengthWord8 txt) (lineEnd + 1)) e.replacement
-  | T.all isHorizontal rest = Edit (e.begin - lengthWord8 (T.takeWhileEnd isHorizontal before)) lineEnd e.replacement
-  | precededBySpace = Edit e.begin (e.end + lengthWord8 (T.takeWhile isHorizontal after)) e.replacement
+  | ownLine = Edit lineStart (min (byteLength txt) (lineEnd + 1)) e.replacement
+  | T.all isHorizontal rest = Edit (e.begin - byteLength (T.takeWhileEnd isHorizontal before)) lineEnd e.replacement
+  | precededBySpace = Edit e.begin (e.end + byteLength (T.takeWhile isHorizontal after)) e.replacement
   | otherwise = e
   where
     -- Offsets are bytes.
-    before = takeWord8 e.begin txt
-    after = dropWord8 e.end txt
+    before = takeBytes e.begin txt
+    after = dropBytes e.end txt
     indent = T.takeWhileEnd isHorizontal before
-    lineStart = e.begin - lengthWord8 indent
+    lineStart = e.begin - byteLength indent
     rest = T.takeWhile (/= '\n') after
-    lineEnd = e.end + lengthWord8 rest
+    lineEnd = e.end + byteLength rest
     ownLine = (T.null (T.dropWhileEnd isHorizontal before) || T.isSuffixOf "\n" (T.dropWhileEnd isHorizontal before)) && T.all isSpace rest
     precededBySpace = T.null before || maybe False (isSpace . snd) (T.unsnoc before)
     isHorizontal c = c == ' ' || c == '\t'

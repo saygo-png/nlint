@@ -9,13 +9,15 @@ module Source (
   slice,
   skipTrivia,
   byteLength,
+  takeBytes,
+  dropBytes,
 ) where
 
 import Data.ByteString qualified as B
 import Data.Char (isSpace)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
-import Data.Text.Unsafe qualified as T
+import Data.Text.Foreign qualified as T
 import Idea (Pos (..))
 import Relude
 
@@ -42,15 +44,23 @@ position src offset = Pos{line, column = T.length (slice src lineStart offset) +
 
 -- | The text from the first offset up to the second.
 slice :: Source -> Int -> Int -> Text
-slice src begin end = T.takeWord8 (end - max 0 begin) (T.dropWord8 (max 0 begin) src.text)
+slice src begin end = takeBytes (end - max 0 begin) (dropBytes (max 0 begin) src.text)
 
 -- | The length of the text in bytes, as offsets count.
 byteLength :: Text -> Int
 byteLength = T.lengthWord8
 
+-- | The first bytes of the text. Never splits a character: it takes all of the last one.
+takeBytes :: Int -> Text -> Text
+takeBytes n = T.takeWord8 (fromIntegral n)
+
+-- | The text without its first bytes. Never splits a character: it drops all of the last one.
+dropBytes :: Int -> Text -> Text
+dropBytes n = T.dropWord8 (fromIntegral n)
+
 -- | Skips whitespace and comments from an offset.
 skipTrivia :: Source -> Int -> Int
-skipTrivia src offset = offset + go (T.dropWord8 offset src.text)
+skipTrivia src offset = offset + go (dropBytes offset src.text)
   where
     go t
       | Just (c, _) <- T.uncons t, isSpace c = let (space, rest) = T.span isSpace t in byteLength space + go rest
