@@ -11,7 +11,7 @@ import Source
 import Syntax hiding (children)
 
 -- | The expression in the source, or its syntax errors as byte offsets and messages.
--- Only calling nixon is IO; turning its tree into an 'Expr' is pure.
+-- Only calling nixon is IO; turning its tree into an @Expr@ is pure.
 parse :: Source -> IO (Either [(Int, Text)] Expr)
 parse src = (>>= fromTree) <$> N.parse src.text
   where
