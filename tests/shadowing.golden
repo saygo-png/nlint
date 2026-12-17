@@ -1,0 +1,11 @@
+5:7-5:19 globalBuiltins "builtins.map" -> "map" (no fix)
+7:7-7:24 globalBuiltins "builtins.toString" -> "toString" (fix)
+--- fixed
+let
+  map = f: xs: [];
+in {
+  # `map` is bound above, so this must not become `map`.
+  a = builtins.map;
+  # `toString` isn't bound, so this is safe.
+  b = toString;
+}

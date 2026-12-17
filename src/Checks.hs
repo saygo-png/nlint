@@ -1,14 +1,17 @@
-module Checks (allChecks, AnyCheck (..)) where
+module Checks (allChecks, AnyCheck (..), Ctx (..)) where
 
+import Data.Char (isSpace)
 import Data.Fix
-import Data.Text (replace, toLower)
+import Data.Set qualified as Set
+import Data.Text qualified as T
 import Data.Vector (Vector)
 import Data.Vector qualified as V
 import Idea
-import Nix
+import Nix hiding (Warning)
 import Nix.Atoms (NAtom (NBool, NNull))
 import Pretty
 import Relude hiding (span, universe)
+import Source
 import Utils
 
 infixr 0 ¢
@@ -16,9 +19,16 @@ infixr 0 ¢
 (¢) :: a -> Vector a -> Vector a
 (¢) = V.cons
 
-type SafeCheck = NExprLoc -> Vector (Maybe Idea)
+-- | What checks know besides the node they look at.
+data Ctx = Ctx
+  { source :: Source
+  , bound :: Set Text
+  -- ^ 'boundNames' of the whole file.
+  }
 
-type ExceptionCheck = NExprLoc -> Either Text (Vector (Maybe Idea))
+type SafeCheck = Ctx -> NExprLoc -> Vector Idea
+
+type ExceptionCheck = Ctx -> NExprLoc -> Either Text (Vector Idea)
 
 data AnyCheck = SCheck SafeCheck | ECheck ExceptionCheck
 
@@ -59,7 +69,6 @@ alwaysInScope =
     ¢ V.empty
 
 -- DIYInherit
--- EmptyInherit
 -- EtaReduce
 -- FreeLetInFunc
 -- LetInInheritRecset
@@ -77,134 +86,132 @@ alwaysInScope =
 -- EmptyVariadicParamSet (disabled by default)
 -- UnneededAntiquote (disabled by default)
 
--- EmptyLet
--- NegateAtom
+-- | The source text of a node, or its pretty printed form when the span is off.
+original :: Ctx -> NExprLoc -> Text
+original ctx e@(Fix (AnnF span _)) = fromMaybe (showExpr e) (sliceSpan ctx.source span)
 
--- etaReduce :: SafeCheck
--- etaReduce expr =
---   unFix expr & \case
---     NAbsAnnF span args (Fix (NBinaryAnnF _ _ (Fix (NAppAnnF _ xs (Fix (NSymAnnF _ x)))) _)) -> Nothing
---     _ -> Nothing
---   where
---     mkIdea s e = mkHint "etaReduce" s "from" (Just "to") "Eta reduction brings clarity and elegance"
+-- | Replace a span, or no edit when the span doesn't fit the source.
+replaceSpan :: Ctx -> SrcSpan -> Text -> [Edit]
+replaceSpan ctx span new = maybeToList $ do
+  begin <- posToOffset ctx.source span.getSpanBegin
+  end <- posToOffset ctx.source span.getSpanEnd
+  pure Edit{begin, end, replacement = new}
 
+-- | Nixvim drops empty tables and nulls from `settings` when it generates Lua.
 useRaw :: SafeCheck
-useRaw = \case
-  (NSetAnn _ _ b) ->
-    let
-      isSettingsSet :: Binding NExprLoc -> Bool
-      isSettingsSet (NamedVar (StaticKey (VarName "settings") :| []) _ _) = True
-      isSettingsSet _ = False
+useRaw ctx = \case
+  NSetAnn _ _ bs ->
+    V.fromList
+      . mapMaybe suggest
+      $ concatMap nestedBindings [v | NamedVar (StaticKey (VarName "settings") :| []) v _ <- bs]
+  _ -> V.empty
+  where
+    nestedBindings :: NExprLoc -> [Binding NExprLoc]
+    nestedBindings v = [b | NSetAnn _ _ bs <- toList (universe v), b <- bs]
 
-      extractBindings :: NExprLoc -> Vector (Binding NExprLoc)
-      extractBindings (NSetAnn _ _ bindings) = V.fromList bindings
-      extractBindings _ = V.empty
-
-      settingsBinds :: Vector (Binding NExprLoc)
-      settingsBinds =
-        V.concatMap extractBindings
-          . V.concat
-          $ foldMap universe
-          <$> filter isSettingsSet b
-
-      suggest startPos span from attrKey attr value =
-        Just
+    suggest = \case
+      NamedVar (StaticKey (VarName k) :| []) val@(Fix (AnnF valSpan _)) begin -> do
+        (attr, new) <- case val of
+          NListAnn _ [] -> Just ("__empty", "{}")
+          NSetAnn _ _ [] -> Just ("__empty", "{}")
+          NStrAnn _ (DoubleQuoted [Plain "nil"]) -> Just ("__raw", "\"nil\"")
+          NConstantAnn _ NNull -> Just ("__raw", "\"nil\"")
+          _ -> Nothing
+        let span = SrcSpan begin valSpan.getSpanEnd
+            replacement = k <> "." <> attr <> " = " <> new
+        pure
           $ mkHint
             "useRaw"
-            span{getSpanBegin = startPos}
-            (showBinding from stripAnnotation)
-            (Just . replace ";" "" $ showBinding (NamedVar path value nullPos) id)
+            span
+            (fromMaybe (k <> " = " <> original ctx val) (sliceSpan ctx.source span))
+            (Just replacement)
             "This gets filtered during Lua generation"
-        where
-          showBinding bi f = show . prettyBind $ fmap (leastPrecedence . prettyNix . f) bi
-          path = StaticKey (VarName attrKey) :| [StaticKey (VarName attr)]
-
-      makeHint = \case
-        w@(NamedVar (StaticKey (VarName k) :| []) val startPos) -> case val of
-          (NListAnn s []) -> suggest' s w k "__empty" . Fix $ NSet NonRecursive []
-          v@(NSetAnn s _ []) -> suggest' s w k "__empty" $ stripAnnotation v
-          v@(NStrAnn s (DoubleQuoted [Plain "nil"])) -> suggest' s w k "__raw" $ stripAnnotation v
-          (NConstantAnn s NNull) -> suggest' s w k "__raw" (Fix (NStr (DoubleQuoted [Plain "nil"])))
-          _ -> Nothing
-          where
-            suggest' = suggest startPos
-        _ -> Nothing
-     in
-      V.map makeHint settingsBinds
-  _ -> V.singleton Nothing
+            (replaceSpan ctx span replacement)
+      _ -> Nothing
 
 emptyInherit :: SafeCheck
-emptyInherit = \case
-  wholeExpr@(NLetAnn span b _) ->
-    V.singleton
-      ( bool
-          Nothing
-          (hint span wholeExpr)
-          . not
-          . null
-          $ getEmptyInherits b
-      )
-  wholeExpr@(NSetAnn span _ b) ->
-    V.singleton
-      ( bool
-          Nothing
-          (hint span wholeExpr)
-          . not
-          . null
-          $ getEmptyInherits b
-      )
-  _ -> V.singleton Nothing
+emptyInherit ctx = \case
+  NLetAnn _ bs _ -> V.fromList (mapMaybe check bs)
+  NSetAnn _ _ bs -> V.fromList (mapMaybe check bs)
+  _ -> V.empty
   where
-    getEmptyInherits = filter (\case (Inherit (Just _) [] _) -> True; _ -> False)
-    hint s e =
-      Just
-        $ mkHint
-          "emptyInherit"
-          s
-          (showExpr $ unFix e)
-          (Just "foo")
-          "An empty scoped inherit does nothing"
+    why :: Text
+    why = "An empty inherit does nothing"
+    check = \case
+      Inherit scope [] keywordEnd -> Just $ case inheritStatement ctx.source scope keywordEnd of
+        Just (span, begin, end) ->
+          mkHint "emptyInherit" span (slice ctx.source begin end) (Just "") why [Edit{begin, end, replacement = ""}]
+        Nothing -> mkHint "emptyInherit" (SrcSpan keywordEnd keywordEnd) "inherit" (Just "") why []
+      _ -> Nothing
+
+-- | Where `inherit (scope);` is. hnix only gives the end of the `inherit` keyword
+-- and the scope, so the rest is read from the source.
+inheritStatement :: Source -> Maybe NExprLoc -> NSourcePos -> Maybe (SrcSpan, Int, Int)
+inheritStatement src scope keywordEnd = do
+  afterKeyword <- posToOffset src keywordEnd
+  let begin = afterKeyword - T.length "inherit"
+  guard (begin >= 0 && slice src begin afterKeyword == "inherit")
+  afterScope <- maybe (Just afterKeyword) (\(Fix (AnnF s _)) -> posToOffset src s.getSpanEnd) scope
+  let semicolon = skipTrivia src afterScope
+  guard (slice src semicolon (semicolon + 1) == ";")
+  let end = semicolon + 1
+  beginPos <- offsetToPos src keywordEnd.getSourceName begin
+  endPos <- offsetToPos src keywordEnd.getSourceName end
+  pure (SrcSpan beginPos endPos, begin, end)
 
 negatedBool :: SafeCheck
-negatedBool =
-  \case
-    wholeExpr@(NUnaryAnn span NNot (NConstantAnn _ (NBool b))) ->
-      V.singleton
-        . Just
-        $ mkHint
-          "negatedBool"
-          span
-          (showExpr $ unFix wholeExpr)
-          (Just . toLower . show $ not b)
-          ((quote . toLower . show $ not b) <> " is clearer")
-    _ -> V.singleton Nothing
+negatedBool ctx = \case
+  e@(NUnaryAnn span NNot (NConstantAnn _ (NBool b))) ->
+    let new = bool "true" "false" b
+     in V.singleton
+          $ mkHint
+            "negatedBool"
+            span
+            (original ctx e)
+            (Just new)
+            (quote new <> " is clearer")
+            (replaceSpan ctx span new)
+  _ -> V.empty
 
 globalBuiltins :: SafeCheck
-globalBuiltins = \case
-  whole@(NSelectAnn span Nothing (NSymAnn _ (VarName outerSet)) (StaticKey (VarName innerAttr) :| [])) ->
-    V.singleton
-      $ bool
-        Nothing
-        ( Just
-            $ mkHint
-              "globalBuiltins"
-              span
-              (showExpr $ unFix whole)
-              (Just innerAttr)
-              (unwords [quoteC outerSet, "not needed because", quoteC innerAttr, "is in the global scope"])
-        )
-        (V.elem innerAttr alwaysInScope && outerSet == "builtins")
-  _ -> V.singleton Nothing
+globalBuiltins ctx = \case
+  e@(NSelectAnn span Nothing (NSymAnn _ (VarName "builtins")) (StaticKey (VarName attr) :| []))
+    | V.elem attr alwaysInScope && not ("builtins" `Set.member` ctx.bound) ->
+        V.singleton
+          $ mkHint
+            "globalBuiltins"
+            span
+            (original ctx e)
+            (Just attr)
+            (unwords [quoteC "builtins", "not needed because", quoteC attr, "is in the global scope"])
+            -- Somewhere a binding could shadow the global one.
+            (if attr `Set.member` ctx.bound then [] else replaceSpan ctx span attr)
+  _ -> V.empty
 
 emptyLet :: SafeCheck
-emptyLet = \case
-  wholeExpr@(NLetAnn span [] (Fix innerExpr@(AnnF spanInner _))) ->
+emptyLet ctx = \case
+  e@(NLetAnn span [] body@(Fix (AnnF bodySpan _))) ->
     V.singleton
-      . Just
       $ mkHint
         "emptyLet"
-        (span{getSpanEnd = spanInner.getSpanBegin})
-        (unwords . words . showExpr $ unFix wholeExpr)
-        (Just (showExpr innerExpr))
+        span
+        (original ctx e)
+        (Just (original ctx body))
         "An empty let in does nothing"
-  _ -> V.singleton Nothing
+        (dropLetIn ctx.source span bodySpan)
+  _ -> V.empty
+
+-- | Drops `let in`, keeping the body as it's written. Comments between the keywords stay.
+dropLetIn :: Source -> SrcSpan -> SrcSpan -> [Edit]
+dropLetIn src letSpan bodySpan = fromMaybe [] $ do
+  letBegin <- posToOffset src letSpan.getSpanBegin
+  bodyBegin <- posToOffset src bodySpan.getSpanBegin
+  let afterLet = letBegin + T.length "let"
+      inBegin = skipTrivia src afterLet
+      afterIn = inBegin + T.length "in"
+      delete begin end = Edit{begin, end, replacement = ""}
+  guard (slice src letBegin afterLet == "let" && slice src inBegin afterIn == "in")
+  pure
+    $ if T.all isSpace (slice src afterLet inBegin)
+      then [delete letBegin bodyBegin]
+      else [delete letBegin afterLet, delete inBegin afterIn]

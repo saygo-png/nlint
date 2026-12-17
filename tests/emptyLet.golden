@@ -1,0 +1,9 @@
+3:12-7:4 emptyLet "let\n  in [\n    \"baz\"\n    \"foo\"\n  ]" -> "[\n    \"baz\"\n    \"foo\"\n  ]" (fix)
+--- fixed
+{
+  notEmpty = let x = 5; in 1 + x;
+  foobar = [
+    "baz"
+    "foo"
+  ];
+}

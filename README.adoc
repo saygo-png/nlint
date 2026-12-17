@@ -8,3 +8,39 @@ Licenses for both of those are included in the licenses directory.
 
 - https://github.com/Synthetica9/nix-linter
 - https://github.com/ndmitchell/hlint
+
+== Usage
+
+[source,sh]
+----
+nlint FILE...                # print the ideas as JSON
+nlint --fix FILE...          # fix what can be fixed in place, print what is left
+nlint --fix --stdout FILE    # print the fixed file instead of writing it
+----
+
+Exits with 1 when an idea is left or a file fails to parse.
+
+== Checks
+
+[cols="1,3,1"]
+|===
+|Hint |What |Fix
+
+|`negatedBool` |`!true` is `false` |yes
+|`emptyLet` |`let in x` is `x` |yes, keeps comments
+|`emptyInherit` |`inherit (x);` does nothing |yes
+|`globalBuiltins` |`builtins.map` is `map` |unless the name is bound somewhere in the file
+|`useRaw` |nixvim drops `null`, `"nil"`, `[]` and `{}` from `settings` |yes
+|===
+
+== Fixing
+
+`--fix` works in rounds: it applies every fix that doesn't overlap another, then lints again.
+So fixes can make more fixes, like removing the last `inherit` of a `let` making it an empty `let`,
+and overlapping fixes are done against the new text.
+A round whose result doesn't parse is not applied.
+
+== Tests
+
+`cabal test` lints and fixes every `tests/*.nix` and compares that with `tests/*.golden`.
+`NLINT_ACCEPT=1 cabal test` writes the golden files.

@@ -1,0 +1,52 @@
+6:5-6:24 globalBuiltins "builtins.derivation" -> "derivation" (fix)
+7:5-7:30 globalBuiltins "builtins.derivationStrict" -> "derivationStrict" (fix)
+8:5-8:19 globalBuiltins "builtins.abort" -> "abort" (fix)
+9:5-9:24 globalBuiltins "builtins.baseNameOf" -> "baseNameOf" (fix)
+10:5-10:19 globalBuiltins "builtins.break" -> "break" (fix)
+11:5-11:19 globalBuiltins "builtins.dirOf" -> "dirOf" (fix)
+12:5-12:19 globalBuiltins "builtins.false" -> "false" (fix)
+13:5-13:22 globalBuiltins "builtins.fetchGit" -> "fetchGit" (fix)
+14:5-14:28 globalBuiltins "builtins.fetchMercurial" -> "fetchMercurial" (fix)
+15:5-15:26 globalBuiltins "builtins.fetchTarball" -> "fetchTarball" (fix)
+16:5-16:23 globalBuiltins "builtins.fetchTree" -> "fetchTree" (fix)
+17:5-17:22 globalBuiltins "builtins.fromTOML" -> "fromTOML" (fix)
+18:5-18:20 globalBuiltins "builtins.import" -> "import" (fix)
+19:5-19:20 globalBuiltins "builtins.isNull" -> "isNull" (fix)
+20:5-20:17 globalBuiltins "builtins.map" -> "map" (fix)
+21:5-21:18 globalBuiltins "builtins.null" -> "null" (fix)
+22:5-22:25 globalBuiltins "builtins.placeholder" -> "placeholder" (fix)
+23:5-23:25 globalBuiltins "builtins.removeAttrs" -> "removeAttrs" (fix)
+24:5-24:26 globalBuiltins "builtins.scopedImport" -> "scopedImport" (fix)
+25:5-25:19 globalBuiltins "builtins.throw" -> "throw" (fix)
+26:5-26:22 globalBuiltins "builtins.toString" -> "toString" (fix)
+27:5-27:18 globalBuiltins "builtins.true" -> "true" (fix)
+--- fixed
+lib: {
+  foobar = [
+    map
+    "builtins.map"
+    lib.map
+    derivation
+    derivationStrict
+    abort
+    baseNameOf
+    break
+    dirOf
+    false
+    fetchGit
+    fetchMercurial
+    fetchTarball
+    fetchTree
+    fromTOML
+    import
+    isNull
+    map
+    null
+    placeholder
+    removeAttrs
+    scopedImport
+    throw
+    toString
+    true
+  ];
+}

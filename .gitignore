@@ -26,3 +26,4 @@ config.jsonc
 config.json
 .direnv
 nlint
+/.pre-commit-config.yaml

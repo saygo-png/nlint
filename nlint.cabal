@@ -1,31 +1,90 @@
-cabal-version:   2.4
-name:            nlint
-version:         0
-build-type:      Simple
-author:          saygo-png
-maintainer:      saygo-png <saygo.mail@proton.me>
-copyright:       2024 saygo-png
-description:     Linter for Nix files.
-tested-with:     GHC ==9.8.4
+cabal-version: 3.0
+name: nlint
+version: 0
+build-type: Simple
+license: GPL-3.0-or-later
+license-file: LICENSE
+author: saygo-png
+maintainer: saygo-png <saygo.mail@proton.me>
+copyright: 2024 saygo-png
+synopsis: Linter for Nix files
+description: Linter for Nix files, with autofixing.
+tested-with: ghc ==9.12.4
 
 common common-options
   build-depends:
-    hnix ==0.17.*,
-    path,
-    parallel,
-    data-fix,
-    mono-traversable,
-    relude,
-    vector,
-    optparse-applicative
+    relude
 
-  default-language: GHC2021
-  ghc-options: -Weverything -Wno-missing-kind-signatures -Wno-safe -Wno-unsafe -Wno-missing-import-lists -Wno-all-missed-specialisations -Wno-missed-specialisations -Wno-missing-safe-haskell-mode -Wno-missing-exported-signatures -Wno-missing-local-signatures
-               -threaded -rtsopts -with-rtsopts=-N
-  default-extensions: NoImplicitPrelude NoFieldSelectors OverloadedRecordDot DuplicateRecordFields RecordWildCards BangPatterns BinaryLiterals ConstraintKinds DataKinds DefaultSignatures DeriveDataTypeable DeriveFoldable DeriveFunctor DeriveGeneric DeriveTraversable DoAndIfThenElse EmptyDataDecls ExistentialQuantification FlexibleContexts FlexibleInstances FunctionalDependencies GADTs GeneralizedNewtypeDeriving InstanceSigs KindSignatures LambdaCase MultiParamTypeClasses MultiWayIf NamedFieldPuns OverloadedStrings PartialTypeSignatures PatternGuards PolyKinds RankNTypes ScopedTypeVariables StandaloneDeriving TupleSections TypeFamilies TypeSynonymInstances ViewPatterns DerivingStrategies RoleAnnotations
+  default-language: GHC2024
+  ghc-options:
+    -Weverything
+    -Wno-all-missed-specialisations
+    -Wno-missed-specialisations
+    -Wno-missing-exported-signatures
+    -Wno-missing-import-lists
+    -Wno-missing-kind-signatures
+    -Wno-missing-local-signatures
+    -Wno-missing-safe-haskell-mode
+    -Wno-safe
+    -Wno-unsafe
+    -Wno-unticked-promoted-constructors
+
+  default-extensions:
+    DuplicateRecordFields
+    MultiWayIf
+    NoFieldSelectors
+    NoImplicitPrelude
+    OverloadedRecordDot
+    OverloadedStrings
+    PartialTypeSignatures
+    RecordWildCards
+    ViewPatterns
+
+library
+  import: common-options
+  hs-source-dirs: src
+  exposed-modules:
+    Checks
+    Fix
+    Idea
+    Lint
+    Pretty
+    Source
+    Utils
+
+  build-depends:
+    base >=4.7 && <5,
+    containers,
+    data-fix,
+    hnix ==0.17.*,
+    megaparsec,
+    mono-traversable,
+    parallel,
+    path,
+    vector,
 
 executable nlint
   import: common-options
-  hs-source-dirs: . src
-  other-modules: Utils, Lint, Pretty, Checks, Idea
   main-is: Main.hs
+  hs-source-dirs: app
+  ghc-options:
+    -threaded
+    -rtsopts
+    -with-rtsopts=-N
+
+  build-depends:
+    nlint,
+    optparse-applicative,
+    path,
+
+test-suite nlint-test
+  import: common-options
+  type: exitcode-stdio-1.0
+  main-is: Main.hs
+  hs-source-dirs: tests
+  build-depends:
+    directory,
+    filepath,
+    hnix,
+    megaparsec,
+    nlint,

@@ -1,0 +1,12 @@
+2:13-2:18 negatedBool "!true" -> "false" (fix)
+4:21-4:33 globalBuiltins "builtins.map" -> "map" (fix)
+6:13-6:31 emptyLet "let\tin\t!false" -> "!false" (fix)
+6:25-6:31 negatedBool "!false" -> "true" (fix)
+--- fixed
+{
+	a = false;
+	b = {
+		c = map;	# keep
+	};
+	d = true;
+}

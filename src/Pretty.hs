@@ -6,7 +6,6 @@ import Data.Vector qualified as V
 import Idea
 import Nix.Expr.Types
 import Nix.Expr.Types.Annotated
-import Path (fromSomeFile)
 import Relude hiding (span)
 
 -- This does not escape control characters.
@@ -24,17 +23,17 @@ escapeJSON = oconcatMap escape
       | i == '\t' = "\\t"
       | otherwise = opoint i
 
-showIdeasJSON :: Vector Idea -> Text
-showIdeasJSON vec = listLn $ V.map showIdeaJSON vec
+showIdeasJSON :: Vector (FilePath, Idea) -> Text
+showIdeasJSON vec = listLn $ V.map (uncurry showIdeaJSON) vec
   where
     listLn :: Vector Text -> Text
     listLn v = "[\n" <> ointercalate ",\n" v <> "\n]"
 
-showIdeaJSON :: Idea -> Text
-showIdeaJSON Idea{..} =
+showIdeaJSON :: FilePath -> Idea -> Text
+showIdeaJSON file Idea{..} =
   dict
     $ V.fromList
-      [ ("files", serializeFile file)
+      [ ("file", str (toText file))
       , ("severity", str $ show severity)
       , ("hint", str hint)
       , ("startLine", showNPos span.getSpanBegin.getSourceLine)
@@ -44,12 +43,12 @@ showIdeaJSON Idea{..} =
       , ("from", str from)
       , ("to", maybe "null" str to)
       , ("why", str why)
+      , ("fixable", if null edits then "false" else "true")
       ]
   where
     showNPos :: NPos -> Text
     showNPos = show . unPos . coerce
 
-    serializeFile = either id $ str . fromString . fromSomeFile
     str = quote . escapeJSON
 
     dict :: Vector (Text, Text) -> Text
