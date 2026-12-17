@@ -79,6 +79,8 @@ executable nlint
 
   build-depends:
     base,
+    directory,
+    filepath,
     nlint,
     optparse-applicative,
 

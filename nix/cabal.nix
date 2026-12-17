@@ -1,7 +1,7 @@
-{ mkDerivation, array, base, bytestring, containers, filepath, lib
-, microaeson, nixon_ffi, optparse-applicative, parallel, relude
-, tasty, tasty-bench, tasty-golden, tasty-hunit, tasty-quickcheck
-, text
+{ mkDerivation, array, base, bytestring, containers, directory
+, filepath, lib, microaeson, nixon_ffi, optparse-applicative
+, parallel, relude, tasty, tasty-bench, tasty-golden, tasty-hunit
+, tasty-quickcheck, text
 }:
 mkDerivation {
   pname = "nlint";
@@ -13,7 +13,9 @@ mkDerivation {
     array base bytestring containers microaeson parallel relude text
   ];
   librarySystemDepends = [ nixon_ffi ];
-  executableHaskellDepends = [ base optparse-applicative relude ];
+  executableHaskellDepends = [
+    base directory filepath optparse-applicative relude
+  ];
   testHaskellDepends = [
     filepath relude tasty tasty-golden tasty-hunit tasty-quickcheck
     text

@@ -27,6 +27,8 @@ nlint --nixpkgs FILE...      # also run the checks for nixpkgs and NixOS modules
 nlint --nixvim FILE...       # also run the checks for nixvim configurations
 ----
 
+A directory stands for every `.nix` file under it, hidden ones and symlinked directories left out.
+
 Exits with 1 when an idea is left or a file fails to parse.
 The JSON is on one line; pipe it to `jq` to read it.
 Lines and columns count from 1, and a column is a character.
