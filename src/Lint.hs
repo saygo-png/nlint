@@ -50,10 +50,14 @@ data Linted = Linted
 lintFile :: [Check] -> Bool -> FilePath -> Text -> Either Text Linted
 lintFile checks fixing path input = do
   ideas <- first (T.replace "<string>" (toText path)) (lintText checks input)
-  let r = fixText (lintText checks) input ideas
-      n = length r.applied
-      fixed = ["fixed " <> show n <> (if n == 1 then " idea" else " ideas") | n > 0]
-  pure $ if fixing then Linted r.text r.remaining (maybeToList r.problem <> fixed) else Linted input ideas []
+  pure
+    $ if not fixing
+      then Linted input ideas []
+      else
+        -- Fixing lints again after each round of fixes.
+        let r = fixText (lintText checks) input ideas
+            n = length r.applied
+         in Linted r.text r.remaining (maybeToList r.problem <> ["fixed " <> show n <> (if n == 1 then " idea" else " ideas") | n > 0])
 
 -- | 'lintFile' for each file, in parallel.
 lintFiles :: [Check] -> Bool -> [(FilePath, Text)] -> [Either Text Linted]
