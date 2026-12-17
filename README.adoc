@@ -40,6 +40,38 @@ So fixes can make more fixes, like removing the last `inherit` of a `let` making
 and overlapping fixes are done against the new text.
 A round whose result doesn't parse is not applied.
 
+== Writing checks
+
+A check looks at every node of the file and suggests changes.
+Match nodes with the patterns from `src/Syntax.hs`, which hide hnix's location wrappers,
+and suggest with the actions from `src/Check.hs`.
+The source text, the fix and the name go into the idea by themselves.
+
+[source,haskell]
+----
+-- | `!true` is `false`.
+negatedBool :: Check
+negatedBool = Check "negatedBool" $ \case
+  e@(Not (Bool b)) -> replace e new ("`" <> new <> "` is clearer")
+    where
+      new = bool "true" "false" b
+  _ -> pass
+----
+
+[cols="1,3"]
+|===
+|`replace target text why` |Write the target (a node, binding or span) as the text
+|`delete target why` |Remove the target, and the blank line it leaves
+|`unwrap outer inner why` |Write the outer node as the inner one, keeping comments
+|`report target to why` |Report without a fix
+|`fixOnlyIf cond` |Only report what's inside unless the condition holds
+|`isBound name` |Whether the file binds the name anywhere
+|===
+
+Patterns: `Sym`, `Bool`, `Null`, `Str`, `List`, `Set`, `RecSet`, `Let`, `Not`, `Select`, `Bind`.
+Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
+Add the check to `allChecks` and a `tests/NAME.nix` for it.
+
 == Tests
 
 `cabal test` lints and fixes every `tests/*.nix` and compares that with `tests/*.golden`.

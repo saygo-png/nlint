@@ -44,11 +44,13 @@ library
   import: common-options
   hs-source-dirs: src
   exposed-modules:
+    Check
     Checks
     Fix
     Idea
     Lint
     Source
+    Syntax
 
   build-depends:
     aeson,

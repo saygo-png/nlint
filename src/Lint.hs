@@ -1,5 +1,6 @@
 module Lint (lint, lintText, Options (..)) where
 
+import Check (context, runChecks)
 import Checks
 import Control.Parallel.Strategies (parListChunk, rdeepseq, withStrategy)
 import Data.Aeson (Value, object, (.=))
@@ -12,7 +13,8 @@ import Idea
 import Nix (SrcSpan (..), parseNixTextLoc)
 import Path
 import Relude hiding (span, universe)
-import Source
+import Source (lineColumn)
+import Syntax (universe)
 
 data Options = Options
   { fix :: Bool
@@ -24,8 +26,7 @@ data Options = Options
 lintText :: Text -> Either Text [Idea]
 lintText txt = do
   ast <- first show (parseNixTextLoc txt)
-  let ctx = Ctx{source = mkSource txt, bound = boundNames ast}
-      ideasAt node = concatMap (\check -> check ctx node) allChecks
+  let ideasAt = runChecks (context txt ast) allChecks
   pure
     . sortOn (.span)
     -- A check can find the same thing from more than one node.
