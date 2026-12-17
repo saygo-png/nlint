@@ -105,12 +105,19 @@ attempt :: Lint () -> Lint ()
 attempt m = m <|> pass
 
 -- | Runs the action for each item. One that fails a match or 'guard' doesn't stop the others.
+--
+-- > forEach (bindingsOf e) $ \binding -> do
+-- >   Bind [name] _ <- pure binding  -- skips bindings like a.b = 1;
 forEach :: [a] -> (a -> Lint ()) -> Lint ()
 forEach items f = for_ items (attempt . f)
 
 -- * Ideas
 
 -- | Suggests the changes to the target. Without changes, or when they can't be made, it's only reported.
+--
+-- > suggest (e `upTo` body) why [remove (e `upTo` letIn), insertBefore body "x: "]
+--
+-- > x: let a = 1; in a   -->   let a = 1; in x: a
 suggest :: (Located a) => a -> Text -> [Change] -> Lint ()
 suggest target why changes = attempt $ do
   r <- range target
@@ -118,31 +125,52 @@ suggest target why changes = attempt $ do
   emit r why edits
 
 -- | Suggests writing the target as the text.
+--
+-- > replace e "false" why
+--
+-- > !true   -->   false
 replace :: (Located a) => a -> Text -> Text -> Lint ()
 replace target new why = suggest target why [target `becomes` new]
 
 -- | Suggests removing the target.
+--
+-- > delete binding why  -- the binding of x
+--
+-- > let x = 1; y = 2; in y   -->   let y = 2; in y
 delete :: (Located a) => a -> Text -> Lint ()
 delete target why = suggest target why [remove target]
 
 -- | Suggests writing the outer node as the inner one, as it's written.
 -- Comments in the rest of the outer node stay, so that should only be keywords and brackets.
+--
+-- > unwrap e body why  -- e is the let, body the f x
+--
+-- > let in /* note */ f x   -->   /* note */ f x
 unwrap :: Expr -> Expr -> Text -> Lint ()
 unwrap outer inner why = suggest outer why [removeKeepingComments (outer `upTo` inner), removeKeepingComments (afterEnd inner outer)]
   where
     afterEnd a b = Range . ((.end)) <$> extent a <*> ((.end) <$> range b)
 
 -- | Reports the target, without a suggestion.
+--
+-- > report e why  -- e is x: f x, which stays as it is
 report :: (Located a) => a -> Text -> Lint ()
 report target why = attempt $ do
   r <- range target
   emit r why Nothing
 
 -- | Only reports the ideas inside, unless the condition holds. For fixes that could change what the code means.
+--
+-- > fixOnlyIf (not shadowed) $ replace e name why
+--
+-- > builtins.map          -->   map
+-- > map: builtins.map     -->   map: builtins.map, only reported
 fixOnlyIf :: Bool -> Lint a -> Lint a
 fixOnlyIf ok (Lint m) = Lint (local (\env -> env{fixing = env.fixing && ok}) m)
 
 -- | Only reports the ideas inside.
+--
+-- > withoutFix $ unwrap e f why  -- x: f x is only reported
 withoutFix :: Lint a -> Lint a
 withoutFix = fixOnlyIf False
 
@@ -175,22 +203,38 @@ emit target why edits = do
 newtype Change = Change (Lint [Edit])
 
 -- | Writes the target as the text.
+--
+-- > tokenAt e "let" `becomes` "rec"
+--
+-- > let { body = 1; }   -->   rec { body = 1; }
 becomes :: (Located a) => a -> Text -> Change
 becomes target new = Change $ do
   r <- range target
   pure [Edit r.begin r.end new]
 
 -- | Removes the target.
+--
+-- > remove (formal e "b")
+--
+-- > { a, b, ... }: a   -->   { a, ... }: a
 remove :: (Located a) => a -> Change
 remove target = target `becomes` ""
 
 -- | Puts the text before the target, outside its parentheses.
+--
+-- > insertBefore body "x: "  -- body is the a
+--
+-- > let a = 1; in a   -->   let a = 1; in x: a
 insertBefore :: (Located a) => a -> Text -> Change
 insertBefore target text = Change $ do
   r <- extent target
   pure [Edit r.begin r.begin text]
 
 -- | Puts the text after the target, outside its parentheses.
+--
+-- > insertAfter e ".body"
+--
+-- > rec { body = 1; }   -->   rec { body = 1; }.body
 insertAfter :: (Located a) => a -> Text -> Change
 insertAfter target text = Change $ do
   r <- extent target
@@ -198,6 +242,12 @@ insertAfter target text = Change $ do
 
 -- | Removes the parentheses around the node, with a space where the tokens
 -- either side would run together. Comments in them stay.
+--
+-- > removeParens x
+--
+-- > f (x)              -->   f x
+-- > f(x)               -->   f x
+-- > f (/* note */ x)   -->   f /* note */ x
 removeParens :: Expr -> Change
 removeParens e = Change $ do
   guard (hasParens e)
@@ -214,6 +264,11 @@ removeParens e = Change $ do
   pure (side (Range outer.begin inner.begin) ("([{=:;!," :: String) before <> side (Range inner.end outer.end) ")]};,." after)
 
 -- | Removes the code in the target but not the comments.
+--
+-- > removeKeepingComments inLet  -- the in let between the two lets
+--
+-- > let a = 1; in let b = 2; in a + b   -->   let a = 1; b = 2; in a + b
+-- > let a = 1; in /* b */ let b = 2; in a + b   -->   let a = 1; /* b */ b = 2; in a + b
 removeKeepingComments :: (Located a) => a -> Change
 removeKeepingComments target = Change $ do
   r <- range target
@@ -271,12 +326,16 @@ instance Located Binding where
   range = pure . bindingRange
 
 -- | The token the target starts with, which has to be the text.
+--
+-- > tokenAt e "rec"  -- the rec of rec { a = 1; }
 tokenAt :: (Located a) => a -> Text -> Lint Range
 tokenAt target token = do
   r <- range target
   token' (max 0 r.begin) token
 
 -- | The next token after the target, which has to be the text.
+--
+-- > tokenAfter a "=="  -- the == of !(a == b), even with a comment before it
 tokenAfter :: (Located a) => a -> Text -> Lint Range
 tokenAfter target token = do
   r <- extent target
@@ -292,14 +351,26 @@ token' begin token = do
   pure r
 
 -- | From the start of one to the end of the other, which is inside it or after it.
+--
+-- > tokenAfter lastBinding "in" `through` tokenAt inner "let"
+--
+-- > let a = 1; in let b = 2; in a + b   -- the in let
 through :: (Located a, Located b) => a -> b -> Lint Range
 through a b = (Range . ((.begin)) <$> range a) <*> ((.end) <$> extent b)
 
 -- | From the start of one to the start of the other, which is inside it or after it.
+--
+-- > e `upTo` body  -- e is the lambda, body the a
+--
+-- > x: let a = 1; in a   -- x: let a = 1; in
 upTo :: (Located a, Located b) => a -> b -> Lint Range
 upTo a b = (Range . ((.begin)) <$> range a) <*> ((.begin) <$> extent b)
 
 -- | The formal of a lambda like @{ a, b ? 1 }: body@, with its default and a comma, for removing it.
+--
+-- > formal e "b"
+--
+-- > { a, b ? 1, c }: a   -- b ? 1,
 formal :: Expr -> Text -> Lint Range
 formal lambda name = do
   NAbs (ParamSet ps) _ <- pure lambda.node
@@ -307,12 +378,21 @@ formal lambda name = do
   pure f.removal
 
 -- | The @args\@@ or @\@args@ of a lambda like @args\@{ a }: body@.
+--
+-- > argsPattern e
+--
+-- > args@{ a, ... }: a   -- args@
+-- > { a, ... }@args: a   -- @args
 argsPattern :: Expr -> Lint Range
 argsPattern lambda = do
   NAbs (ParamSet SetParams{args = Just (_, r)}) _ <- pure lambda.node
   pure r
 
 -- | The parameters of a lambda like @args\@{ a, ... }: body@, without the @:@.
+--
+-- > replace (parameters e) "_" why
+--
+-- > { ... }: 1   -->   _: 1
 parameters :: Expr -> Lint Range
 parameters lambda = do
   NAbs (ParamSet ps) _ <- pure lambda.node
@@ -321,14 +401,21 @@ parameters lambda = do
 -- * The file
 
 -- | Whether the file binds the name anywhere.
+--
+-- > isBound "map"  -- True in map: builtins.map
 isBound :: Text -> Lint Bool
 isBound name = Lint (asks (Set.member name . (.context.bound)))
 
 -- | Whether the node is written in parentheses.
+--
+-- > hasParens x  -- True for the x of f (x), and of f ((x))
 hasParens :: Expr -> Bool
 hasParens e = e.range /= e.extent
 
 -- | The code of the target. For a node with its parentheses, use @sourceOf (extent e)@.
+--
+-- > sourceOf x            -- f y, for the x of g (f y)
+-- > sourceOf (extent x)   -- (f y)
 sourceOf :: (Located a) => a -> Lint Text
 sourceOf target = do
   r <- range target
