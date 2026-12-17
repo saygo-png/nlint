@@ -4,3 +4,4 @@ split-sections: True
 executable-stripping: True
 documentation: False
 benchmarks: False
+tests: True

@@ -65,7 +65,6 @@
     formatter = eachSystem (_system: pkgs: (treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix).config.build.wrapper);
 
     devShells = eachSystem (system: pkgs: let
-      ghcPackages = pkgs.haskell.packages.ghc912;
       generate-cabal2nix = pkgs.writeShellApplication {
         name = "generate-cabal2nix";
         runtimeInputs = [pkgs.cabal2nix];
@@ -73,11 +72,11 @@
       };
     in {
       default = pkgs.mkShell {
-        inputsFrom = [self.packages.${system}.nlint.env];
+        inputsFrom = [self.checks.${system}.nlint.env];
         packages = [
           self.formatter.${system}
           pkgs.cabal-install # Uses pkgs as Cabal don't care about ghc and its cached in nixpkgs.
-          ghcPackages.haskell-language-server
+          pkgs.haskell-language-server
           generate-cabal2nix
         ];
         shellHook = ''
