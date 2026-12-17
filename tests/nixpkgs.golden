@@ -1,0 +1,70 @@
+4:9-4:48 optionalIf "if cfg.enable then [ openssl ] else [ ]" -> "lib.optional cfg.enable openssl" (fix)
+5:10-5:50 optionalIf "if cfg.enable then cfg.packages else [ ]" -> "lib.optionals cfg.enable cfg.packages" (fix)
+6:11-6:49 optionalIf "if cfg.enable then { a = 1; } else { }" -> "lib.optionalAttrs cfg.enable { a = 1; }" (fix)
+7:12-7:51 optionalIf "if cfg.enable then \"--with-foo\" else \"\"" -> "lib.optionalString cfg.enable \"--with-foo\"" (fix)
+12:14-12:73 mkIfConfig "if cfg.enable then { services.foo.enable = true; } else { }" -> "lib.mkIf cfg.enable { services.foo.enable = true; }" (fix)
+15:14-15:59 mkIfConfig "if cfg.enable then { a = 1; } else { b = 2; }" -> none (no fix)
+20:18-20:31 moduleFunction "_: { a = 1; }" -> "{ a = 1; }" (fix)
+20:34-20:41 emptyPattern "{ ... }" -> "_" (fix)
+20:34-20:53 moduleFunction "{ ... }: { b = 2; }" -> "{ b = 2; }" (fix)
+24:33-24:36 finalAttrs "rec" -> none (no fix)
+25:5-25:29 pname "name = \"foo-${version}\";" -> none (no fix)
+28:7-28:13 sriHash "sha256" -> "hash" (fix)
+34:21-34:31 nativeBuildInputs "pkg-config" -> none (no fix)
+39:33-39:57 mkEnableOptionText "\"Enable the foo service\"" -> "\"the foo service\"" (fix)
+41:15-41:27 optionWithoutType "lib.mkOption" -> none (no fix)
+46:15-46:35 deprecatedLib "lib.mdDoc \"A thing.\"" -> "\"A thing.\"" (fix)
+47:13-47:31 deprecatedLib "lib.literalExample" -> "lib.literalExpression" (fix)
+48:12-48:31 deprecatedLib "stdenv.lib.optional" -> "lib.optional" (fix)
+49:13-49:29 deprecatedLib "lib.types.string" -> "lib.types.str" (no fix)
+--- fixed
+{ lib, stdenv, cmake, pkg-config, openssl, cfg, version, ... }:
+{
+  # optionalIf
+  one = lib.optional cfg.enable openssl;
+  many = lib.optionals cfg.enable cfg.packages;
+  attrs = lib.optionalAttrs cfg.enable { a = 1; };
+  string = lib.optionalString cfg.enable "--with-foo";
+  notEmpty = if cfg.enable then [ openssl ] else [ cmake ];
+
+  # mkIfConfig
+  module = {
+    config = lib.mkIf cfg.enable { services.foo.enable = true; };
+  };
+  moduleElse = {
+    config = if cfg.enable then { a = 1; } else { b = 2; };
+  };
+
+  # moduleFunction
+  imports = {
+    imports = [ { a = 1; } { b = 2; } ({ config, ... }: { c = config.x; }) ];
+  };
+
+  # nativeBuildInputs, finalAttrs, sriHash, pname
+  package = stdenv.mkDerivation rec {
+    name = "foo-${version}";
+    inherit version;
+    src = {
+      hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    };
+    oldHash = {
+      sha256 = "0000000000000000000000000000000000000000000000000000";
+    };
+    nativeBuildInputs = [ cmake ];
+    buildInputs = [ pkg-config openssl ];
+  };
+
+  # mkEnableOptionText, optionWithoutType
+  options = {
+    enable = lib.mkEnableOption "the foo service";
+    good = lib.mkEnableOption "the foo service";
+    untyped = lib.mkOption { default = 1; };
+    typed = lib.mkOption { type = lib.types.int; default = 1; description = "A number."; };
+  };
+
+  # deprecatedLib
+  described = "A thing.";
+  example = lib.literalExpression "pkgs.foo";
+  oldLib = lib.optional true 1;
+  oldType = lib.types.string;
+}

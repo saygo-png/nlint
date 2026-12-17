@@ -12,13 +12,14 @@ import Syntax hiding (children)
 
 #include "nixon.h"
 
--- | The expression in the source, or its syntax errors as byte offsets and messages.
+-- | The expression in the source, with the problems Nix would reject it for but that don't stop
+-- parsing, or its syntax errors as byte offsets and messages.
 -- Only calling nixon is IO; turning its tree into an @Expr@ is pure.
-parse :: Source -> IO (Either [(Int, Text)] Expr)
+parse :: Source -> IO (Either [(Int, Text)] (Expr, [(Range, Text)]))
 parse src = (>>= fromTree) <$> N.parse src.text
   where
-    fromTree t = case exprs (Doc src t) (N.children t 0) of
-      [root] -> Right root
+    fromTree (t, problems) = case exprs (Doc src t) (N.children t 0) of
+      [root] -> Right (root, [(Range begin end, message) | (begin, end, message) <- problems])
       _ -> Left [(0, "Expected one expression")]
 
 -- | The source with nixon's tree of it.
@@ -67,6 +68,7 @@ expr d i = case (kind d i, exprs d cs) of
   (KLiteral, _) -> case solid d cs of
     [token] | kind d token == KIdentifier -> mk (NVar (textOf d token))
     [token] | kind d token == KUri -> mk (NUri (textOf d token))
+    [token] | kind d token == KSearchPath -> mk (NSearchPath (textOf d token))
     _ -> mk (NLit [])
   (KPathExpression, _) -> mk (NLit (interpolated d cs))
   (KString, _) -> mk (NStr plain parts)
@@ -78,6 +80,7 @@ expr d i = case (kind d i, exprs d cs) of
   (KLegacyLet, _) -> mk (NLegacyLet (bindings d cs))
   (KLetIn, [body]) -> mk (NLet (bindings d cs) body)
   (KIfThenElse, [c, yes, no]) -> mk (NIf c yes no)
+  (KWith, [scope, body]) -> mk (NWith scope body)
   (KLambda, [body]) | Just ps <- params d cs -> mk (NAbs ps body)
   (KApply, [f, x]) -> mk (NApp f x)
   (KSelect, x : fallback) | [path] <- ofKind d KAttributePath cs -> mk (NSelect x (keys d path) (listToMaybe fallback))
@@ -161,10 +164,11 @@ formals d items = [formal f prev next | (prev, f, next) <- zip3 (Nothing : map J
         cs = children d f
 
 -- The kinds parsing looks at, from nixon.h's NIXON_SYNTAX_ constants.
-pattern KIdentifier, KUri, KOrKeyword, KRecKeyword, KComma, KColon, KEllipsis, KStringFragment :: Kind
+pattern KIdentifier, KUri, KSearchPath, KOrKeyword, KRecKeyword, KComma, KColon, KEllipsis, KStringFragment :: Kind
 pattern KIdentifier = #{const NIXON_SYNTAX_IDENTIFIER}
 pattern KStringFragment = #{const NIXON_SYNTAX_STRING_FRAGMENT}
 pattern KUri = #{const NIXON_SYNTAX_URI}
+pattern KSearchPath = #{const NIXON_SYNTAX_SEARCH_PATH}
 pattern KRecKeyword = #{const NIXON_SYNTAX_REC_KEYWORD}
 pattern KOrKeyword = #{const NIXON_SYNTAX_OR_KEYWORD}
 pattern KComma = #{const NIXON_SYNTAX_COMMA}
@@ -182,13 +186,14 @@ pattern KParenthesized = #{const NIXON_SYNTAX_PARENTHESIZED}
 pattern KList = #{const NIXON_SYNTAX_LIST}
 pattern KAttributeSet = #{const NIXON_SYNTAX_ATTRIBUTE_SET}
 
-pattern KBinding, KAttributePath, KInherit, KLetIn, KLegacyLet, KIfThenElse, KLambda :: Kind
+pattern KBinding, KAttributePath, KInherit, KLetIn, KLegacyLet, KIfThenElse, KWith, KLambda :: Kind
 pattern KBinding = #{const NIXON_SYNTAX_BINDING}
 pattern KAttributePath = #{const NIXON_SYNTAX_ATTRIBUTE_PATH}
 pattern KInherit = #{const NIXON_SYNTAX_INHERIT}
 pattern KLetIn = #{const NIXON_SYNTAX_LET_IN}
 pattern KLegacyLet = #{const NIXON_SYNTAX_LEGACY_LET}
 pattern KIfThenElse = #{const NIXON_SYNTAX_IF_THEN_ELSE}
+pattern KWith = #{const NIXON_SYNTAX_WITH}
 pattern KLambda = #{const NIXON_SYNTAX_LAMBDA}
 
 pattern KFormalSet, KFormal, KApply, KSelect, KHasAttribute, KUnaryOperation, KBinaryOperation :: Kind

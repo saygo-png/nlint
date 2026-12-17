@@ -51,9 +51,9 @@ foreign import capi unsafe "nixon.h nixon_document_diagnostic_count" diagnosticC
 
 foreign import capi unsafe "nixon.h nixon_document_diagnostic" diagnostic :: Ptr Document -> CSize -> Ptr () -> IO Word8
 
--- | The tree of the source, or its syntax errors as byte offsets and messages.
--- Nixon's other diagnostics, like undefined variables, aren't errors here.
-parse :: Text -> IO (Either [(Int, Text)] Tree)
+-- | The tree of the source, with the problems Nix would reject it for but that don't stop parsing,
+-- like a duplicate attribute, from where to where, and why. Or the syntax errors in it, where and why.
+parse :: Text -> IO (Either [(Int, Text)] (Tree, [(Int, Int, Text)]))
 parse text = T.withCStringLen text $ \(source, len) -> alloca $ \out -> do
   status <- nixonParse (castPtr source) (fromIntegral len) out
   if status /= #{const NIXON_STATUS_OK}
@@ -63,22 +63,35 @@ parse text = T.withCStringLen text $ \(source, len) -> alloca $ \out -> do
       read doc `finally` nixonFree doc
   where
     read doc = do
-      errors <- filter isSyntaxError <$> diagnostics doc
-      if null errors then Right <$> tree doc else pure (Left [(offset, message) | (_, offset, message) <- errors])
-    -- Unexpected tokens, end of file, invalid tokens, trailing input, too deep, and disabled features.
-    isSyntaxError (kind, _, _) = kind <= #{const NIXON_DIAGNOSTIC_EXPERIMENTAL_FEATURE_DISABLED}
+      found <- diagnostics doc
+      let errors = [(begin, message) | (kind, begin, _, message) <- found, kind <= #{const NIXON_DIAGNOSTIC_EXPERIMENTAL_FEATURE_DISABLED}]
+          problems = [(begin, end, message) | (kind, begin, end, message) <- found, kind `elem` rejected]
+      if null errors then Right . (,problems) <$> tree doc else pure (Left errors)
+    -- Not URL literals, which a check is for, nor dynamic attributes in a let, which Nix accepts,
+    -- nor undefined variables, as nixon sees one in @\"$${x}\"@.
+    rejected :: [Word8]
+    rejected =
+      [ #{const NIXON_DIAGNOSTIC_INTEGER_OVERFLOW}
+      , #{const NIXON_DIAGNOSTIC_FLOAT_OUT_OF_RANGE}
+      , #{const NIXON_DIAGNOSTIC_TRAILING_SLASH_PATH}
+      , #{const NIXON_DIAGNOSTIC_DUPLICATE_FORMAL}
+      , #{const NIXON_DIAGNOSTIC_DUPLICATE_ATTRIBUTE}
+      , #{const NIXON_DIAGNOSTIC_CONFLICTING_ATTRIBUTE}
+      , #{const NIXON_DIAGNOSTIC_DYNAMIC_ATTRIBUTE_IN_INHERIT}
+      ]
 
-diagnostics :: Ptr Document -> IO [(Word8, Int, Text)]
+diagnostics :: Ptr Document -> IO [(Word8, Int, Int, Text)]
 diagnostics doc = do
   n <- fromIntegral <$> diagnosticCount doc :: IO Int
   allocaBytes #{size NixonDiagnostic} $ \d -> forM [0 .. n - 1] $ \i -> do
     _ <- diagnostic doc (fromIntegral i) d
     kind <- #{peek NixonDiagnostic, kind} d
     start <- #{peek NixonDiagnostic, start} d :: IO Word32
+    end <- #{peek NixonDiagnostic, end} d :: IO Word32
     message <- #{peek NixonDiagnostic, message.data} d
     len <- #{peek NixonDiagnostic, message.len} d :: IO CSize
     text <- T.peekCStringLen (message, fromIntegral len)
-    pure (kind, fromIntegral start, text)
+    pure (kind, fromIntegral start, fromIntegral end, text)
 
 tree :: Ptr Document -> IO Tree
 tree doc = do

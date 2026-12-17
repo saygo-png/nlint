@@ -1,0 +1,64 @@
+4:17-4:28 uselessWith "with lib; 1" -> "1" (fix)
+5:17-5:43 uselessWith "with lib; /* keep */ [ 1 ]" -> " /* keep */ [ 1 ]" (fix)
+10:5-11:21 mergeInherits "inherit (lib) a;\n    inherit (lib) b;" -> "inherit (lib) a b;\n    " (fix)
+12:5-13:15 mergeInherits "inherit x;\n    inherit c;" -> "inherit x c;\n    " (fix)
+17:5-21:25 mergeInherits "inherit (lib)\n      mkIf\n      mkOption\n      ;\n    inherit (lib) types;" -> "inherit (lib)\n      mkIf\n      mkOption\n      types\n      ;\n    " (fix)
+31:10-31:35 boolIf "if c then true else false" -> "c" (no fix)
+32:13-32:40 boolIf "if x.y then false else true" -> "!x.y" (no fix)
+36:13-36:34 globalBuiltins "builtins.fetchTarball" -> "fetchTarball" (fix)
+36:13-36:65 impureFetch "builtins.fetchTarball \"https://example.com/a.tar.gz\"" -> none (no fix)
+37:19-37:40 globalBuiltins "builtins.fetchTarball" -> "fetchTarball" (fix)
+38:9-38:26 globalBuiltins "builtins.fetchGit" -> "fetchGit" (no fix)
+38:9-38:65 impureFetch "builtins.fetchGit { url = \"https://example.com/a.git\"; }" -> none (no fix)
+39:15-39:32 globalBuiltins "builtins.fetchGit" -> "fetchGit" (no fix)
+42:9-42:50 impureFetch "builtins.fetchurl \"https://example.com/a\"" -> none (no fix)
+43:13-43:29 impureFetch "import <nixpkgs>" -> none (no fix)
+46:20-46:21 nixError "a" -> none (no fix)
+47:14-47:18 nixError "./a/" -> none (no fix)
+--- fixed
+{ lib, x, c, fetchGit, ... }:
+{
+  # uselessWith
+  withNothing = 1;
+  withComment = /* keep */ [ 1 ];
+  withUsed = with lib; mkIf;
+
+  # mergeInherits
+  merged = {
+    inherit (lib) a b;
+    inherit x c;
+    inherit (lib.types) str;
+  };
+  multiLine = {
+    inherit (lib)
+      mkIf
+      mkOption
+      types
+      ;
+  };
+  # Not next to each other, so they stay apart.
+  apart = {
+    inherit x;
+    y = 1;
+    inherit c;
+  };
+
+  # boolIf
+  same = if c then true else false;
+  negated = if x.y then false else true;
+  notBool = if c then false else false;
+
+  # impureFetch
+  tarball = fetchTarball "https://example.com/a.tar.gz";
+  pinnedTarball = fetchTarball { url = "https://example.com/a.tar.gz"; sha256 = "0000"; };
+  git = builtins.fetchGit { url = "https://example.com/a.git"; };
+  pinnedGit = builtins.fetchGit { url = "https://example.com/a.git"; rev = "abc"; };
+  # Bound here, so not the builtin.
+  ownFetchGit = fetchGit { url = "x"; };
+  url = builtins.fetchurl "https://example.com/a";
+  nixpkgs = import <nixpkgs> { };
+
+  # nixError: Nix rejects these, though they parse.
+  twice = { a = 1; a = 2; };
+  trailing = ./a/;
+}

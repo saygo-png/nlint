@@ -23,6 +23,7 @@ module Syntax (
   pattern Null,
   pattern Str,
   pattern Uri,
+  pattern SearchPath,
   pattern List,
   pattern Set,
   pattern RecSet,
@@ -38,6 +39,7 @@ module Syntax (
   pattern NotEqual,
   pattern HasAttr,
   pattern If,
+  pattern With,
   pattern Lambda,
   pattern SetLambda,
 
@@ -80,6 +82,8 @@ data Node e
   | -- | Numbers and paths, with what's interpolated in a path.
     NLit [e]
   | NUri Text
+  | -- | As written, like @<nixpkgs>@.
+    NSearchPath Text
   | -- | The text as written if nothing's interpolated, and what's interpolated.
     NStr (Maybe Text) [e]
   | NList [e]
@@ -88,6 +92,7 @@ data Node e
   | NLegacyLet [BindingF e]
   | NLet [BindingF e] e
   | NIf e e e
+  | NWith e e
   | NAbs (ParamsF e) e
   | NApp e e
   | -- | The @or@ default.
@@ -97,7 +102,7 @@ data Node e
     NUnary Text e
   | -- | The operator, like @++@.
     NBinary Text e e
-  | -- | @with@, @assert@, and broken parts of the file.
+  | -- | @assert@, and broken parts of the file.
     NOther [e]
   deriving stock (Foldable)
 
@@ -182,6 +187,10 @@ pattern Str text <- ((.node) -> NStr (Just text) _)
 pattern Uri :: Text -> Expr
 pattern Uri uri <- ((.node) -> NUri uri)
 
+-- | A search path, as written, like @<nixpkgs>@.
+pattern SearchPath :: Text -> Expr
+pattern SearchPath path <- ((.node) -> NSearchPath path)
+
 -- | @[ items ]@.
 pattern List :: [Expr] -> Expr
 pattern List items <- ((.node) -> NList items)
@@ -238,6 +247,10 @@ pattern HasAttr e path <- ((.node) -> NHasAttr e (staticPath -> Just path))
 pattern If :: Expr -> Expr -> Expr -> Expr
 pattern If cond yes no <- ((.node) -> NIf cond yes no)
 
+-- | @with scope; body@.
+pattern With :: Expr -> Expr -> Expr
+pattern With scope body <- ((.node) -> NWith scope body)
+
 -- | @x: body@.
 pattern Lambda :: Text -> Expr -> Expr
 pattern Lambda arg body <- ((.node) -> NAbs (Param arg) body)
@@ -279,6 +292,7 @@ isAtom e = case e.node of
   NVar _ -> True
   NLit _ -> True
   NUri _ -> True
+  NSearchPath _ -> True
   NStr _ _ -> True
   NList _ -> True
   NSet _ _ -> True

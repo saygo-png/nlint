@@ -2,10 +2,12 @@
 
 -- | Linting and fixing files. Parsing them with nixon is the only IO here:
 -- linting a parsed file and working out its fixes are pure. Reading and writing files is up to the caller.
-module Lint (lintFiles, lintTree, Linted (..), notes, checksFor, ideasJSON) where
+module Lint (lintFiles, lintTree, Linted (..), notes, Group (..), checksFor, ideasJSON) where
 
 import Check (Check, context, runChecks)
 import Checks
+import Checks.Nixpkgs (nixpkgsChecks)
+import Checks.Nixvim (nixvimChecks)
 import Control.Concurrent (forkIO)
 import Control.Exception (throwIO, try)
 import Control.Parallel.Strategies (parList, parListChunk, rdeepseq, withStrategy)
@@ -16,26 +18,57 @@ import Fix
 import Idea
 import Parse (parse)
 import Relude hiding (universe)
-import Source (Source, mkSource, position)
+import Source (Range (..), Source, mkSource, position, skipTrivia, slice)
 import Syntax (Expr, universe)
 
--- | The checks to run, with the nixvim ones or not.
-checksFor :: Bool -> [Check]
-checksFor nixvim = defaultChecks <> (if nixvim then nixvimChecks else [])
+-- | Checks for some kinds of files only, which elsewhere could be wrong.
+data Group
+  = -- | NixOS modules and nixpkgs, with @--nixpkgs@.
+    Nixpkgs
+  | -- | nixvim configurations, with @--nixvim@.
+    Nixvim
+  deriving stock (Eq)
 
--- | The ideas of the checks about a parsed file, worked out in parallel over its nodes.
-lintTree :: [Check] -> Source -> Expr -> [Idea]
-lintTree checks src ast =
+-- | The default checks, and the ones of the groups.
+checksFor :: [Group] -> [Check]
+checksFor groups = defaultChecks <> [c | Nixpkgs `elem` groups, c <- nixpkgsChecks] <> [c | Nixvim `elem` groups, c <- nixvimChecks]
+
+-- | A parsed file.
+data Parsed = Parsed
+  { source :: Source
+  , ast :: Expr
+  , problems :: [(Range, Text)]
+  -- ^ What Nix would reject the file for, though it parses, like a duplicate attribute.
+  }
+
+-- | The ideas of the checks about a parsed file, worked out in parallel over its nodes,
+-- and its problems, as @nixError@ ideas.
+lintTree :: [Check] -> Parsed -> [Idea]
+lintTree checks p =
   sortOn (\i -> (i.begin, i.end))
     -- A check can find the same thing from more than one node.
     . nubOrdOn (\i -> (i.hint, i.begin, i.end, i.to))
+    . (map problem p.problems <>)
     . concat
     . withStrategy (parListChunk 64 rdeepseq)
-    $ map (runChecks (context src ast) checks) (universe ast)
+    $ map (runChecks (context p.source p.ast) checks) (universe p.ast)
+  where
+    -- nixon's ranges start with the whitespace before them.
+    problem (r, why) =
+      let begin = skipTrivia p.source r.begin
+       in Idea
+            { hint = "nixError"
+            , begin = position p.source begin
+            , end = position p.source r.end
+            , from = slice p.source begin r.end
+            , to = Nothing
+            , why
+            , edits = []
+            }
 
 -- | Parses the text, or says why it doesn't, a line per error.
-parseText :: Text -> IO (Either Text (Source, Expr))
-parseText txt = bimap (T.intercalate "\n" . map located) (src,) <$> parse src
+parseText :: Text -> IO (Either Text Parsed)
+parseText txt = bimap (T.intercalate "\n" . map located) (uncurry (Parsed src)) <$> parse src
   where
     src = mkSource txt
     located (offset, message) = let p = position src offset in show p.line <> ":" <> show p.column <> ": " <> message
@@ -68,7 +101,7 @@ lintFiles checks fixing files = do
   done <- if fixing then fixRounds checks 100 linted else pure linted
   pure [first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) l | ((path, _), l) <- zip files done]
   where
-    lintParsed text (src, ast) = Linted text (lintTree checks src ast) 0 Nothing
+    lintParsed text parsed = Linted text (lintTree checks parsed) 0 Nothing
 
 -- | Rounds of fixes for the files, until no fixable idea is left. Each applies every fix that
 -- doesn't overlap another, then lints again, as a fix can make another fixable (removing the
@@ -93,7 +126,7 @@ fixRounds checks rounds files
           Left err
             | null rest -> pure (Left l{problem = Just ("Fixing would make the file fail to parse: " <> err)})
             | otherwise -> firstThatParses l rest
-    relint = either id (\(l, (src, ast)) -> l{ideas = lintTree checks src ast})
+    relint = either id (\(l, parsed) -> l{ideas = lintTree checks parsed})
 
 inParallel :: (NFData a) => [a] -> [a]
 inParallel = withStrategy (parList rdeepseq)
@@ -117,7 +150,8 @@ ideaJSON :: FilePath -> Idea -> Value
 ideaJSON file i =
   object
     [ "file" .= toText file
-    , "severity" .= ("Hint" :: Text)
+    , -- Nix rejects what nixError finds; the rest is advice.
+      "severity" .= (if i.hint == "nixError" then "Error" else "Hint" :: Text)
     , "hint" .= i.hint
     , "startLine" .= i.begin.line
     , "startColumn" .= i.begin.column

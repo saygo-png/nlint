@@ -1,13 +1,14 @@
 -- | The checks nlint runs.
-module Checks (defaultChecks, nixvimChecks) where
+module Checks (defaultChecks) where
 
 import Check
 import Data.Char (isSpace)
-import Data.List (unsnoc)
+import Data.List (groupBy, unsnoc)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Relude hiding (universe)
+import Source (Range (..), byteLength)
 import Syntax
 
 -- | The checks nix-linter and statix enable by default, and some of our own.
@@ -41,12 +42,11 @@ defaultChecks =
   , unquotedUri
   , uselessHasAttr
   , uselessParens
+  , uselessWith
+  , mergeInherits
+  , boolIf
+  , impureFetch
   ]
-
--- | For nixvim configurations, where they're right. Elsewhere they'd break things,
--- like NixOS modules, where @settings.x = null@ means something.
-nixvimChecks :: [Check]
-nixvimChecks = [useRaw]
 
 -- | @!true@ is @false@.
 negatedBool :: Check
@@ -85,22 +85,6 @@ alwaysInScope =
     . words
     $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
       \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
-
--- | Nixvim drops nulls and empty tables from @settings@ when it generates Lua.
-useRaw :: Check
-useRaw = Check "useRaw" $ \case
-  Set bindings -> forEach [b | Bind ["settings"] value <- bindings, Set nested <- universe value, b <- nested] $ \b -> do
-    Bind [key] (filtered -> Just (attr, new)) <- pure b
-    replace b (key <> "." <> attr <> " = " <> new <> ";") "This gets filtered during Lua generation"
-  _ -> pass
-  where
-    filtered :: Expr -> Maybe (Text, Text)
-    filtered = \case
-      List [] -> Just ("__empty", "{}")
-      Set [] -> Just ("__empty", "{}")
-      Str "nil" -> Just ("__raw", "\"nil\"")
-      Null -> Just ("__raw", "\"nil\"")
-      _ -> Nothing
 
 -- | @let x = 1; in 2@.
 unusedLetBind :: Check
@@ -351,19 +335,66 @@ uselessParens = Check "uselessParens" $ \e -> do
     Nothing <- optional (tokenAfter x "or")
     suggest x "These parentheses do nothing" [removeParens x]
 
--- | The code of the node, in parentheses unless it's an atom.
-atomCode :: Expr -> Lint Text
-atomCode x = do
-  xCode <- sourceOf x
-  pure (if isAtom x then xCode else "(" <> xCode <> ")")
+-- | @with lib; 1@ is @1@: nothing in the body could come from the @with@.
+uselessWith :: Check
+uselessWith = Check "uselessWith" $ \case
+  e@(With _ body) | Set.null (freeVars body) -> unwrap e body "Nothing in the body could come from the with"
+  _ -> pass
 
--- | The name of @builtins.name@, unless the file binds @builtins@ to something else.
-builtin :: Expr -> Lint Text
-builtin e = do
-  Select (Sym "builtins") [name] <- pure e
-  rebound <- isBound "builtins"
-  guard (not rebound)
-  pure name
+-- | @inherit (lib) a; inherit (lib) b;@ is @inherit (lib) a b;@, for inherits next to each other.
+-- The names go into the first, one a line if it has them one a line.
+mergeInherits :: Check
+mergeInherits = Check "mergeInherits" $ \e -> do
+  -- Empty ones are emptyInherit's.
+  scoped <- forM (bindingsOf e) $ \case
+    b@(Inherit scope (_ : _) _) -> Just . (,b) <$> traverse sourceOf scope
+    _ -> pure Nothing
+  forEach (groupBy ((==) `on` fmap fst) scoped) $ \case
+    Just (_, kept) : rest@(_ : _) -> do
+      written <- sourceOf kept
+      let r = bindingRange kept
+          -- Before the whitespace and the ; after its last name.
+          afterNames = r.begin + byteLength (T.dropWhileEnd isSpace (T.dropEnd 1 written))
+          indent = T.takeWhile isSpace (T.drop 1 (snd (T.breakOn "\n" written)))
+          separator = if "\n" `T.isInfixOf` written then "\n" <> indent else " "
+          names = [name | Just (_, Inherit _ inherited _) <- rest, name <- inherited]
+      suggest kept "One inherit can take all of these" (Range afterNames afterNames `becomes` foldMap (separator <>) names : [remove b | Just (_, b) <- rest])
+    _ -> pass
+
+-- | @if c then true else false@ is @c@, and @if c then false else true@ is @!c@.
+boolIf :: Check
+boolIf = Check "boolIf" $ \case
+  -- Unless c is a bool, which the if would complain about.
+  e@(If c (Bool True) (Bool False)) -> do
+    condition <- sourceOf c
+    withoutFix $ replace e condition "This is the condition itself"
+  e@(If c (Bool False) (Bool True)) -> do
+    negated <- ("!" <>) <$> atomCode c
+    withoutFix $ replace e negated ("This is the condition, negated with " <> code "!")
+  _ -> pass
+
+-- | @fetchTarball url@ and @fetchurl url@ without a hash, @fetchGit@ without a @rev@,
+-- and @import <nixpkgs>@ depend on more than the file: what's online now, or NIX_PATH.
+impureFetch :: Check
+impureFetch = Check "impureFetch" $ \case
+  e@(App (Sym "import") (SearchPath path)) -> report e (code ("import " <> path) <> " depends on NIX_PATH")
+  e@(App f arg) -> do
+    name <- builtin f <|> globalFetch f
+    case (name, arg) of
+      ("fetchGit", Set bindings) | "rev" `Set.member` bindingNames bindings -> pass
+      ("fetchGit", _) -> report e (code "fetchGit" <> " without a " <> code "rev" <> " fetches whatever the branch has now")
+      (_, Set bindings) | not (Set.disjoint (bindingNames bindings) (one "sha256" <> one "hash")) -> pass
+      _ | name `elem` ["fetchTarball", "fetchurl"] -> report e (code name <> " without a hash fetches whatever is there now")
+      _ -> pass
+  _ -> pass
+  where
+    -- fetchTarball and fetchGit are in the global scope too.
+    globalFetch f = do
+      Sym name <- pure f
+      guard (name `elem` ["fetchTarball", "fetchGit"])
+      shadowed <- isBound name
+      guard (not shadowed)
+      pure name
 
 -- | The two list or set literals as one, laid out like the first.
 mergeLiterals :: Expr -> Expr -> Expr -> Text -> Lint ()
@@ -390,7 +421,3 @@ withOthers namesOf items = [(x, \name -> count name > bool 0 1 (name `Set.member
     sets = map namesOf items
     counts = Map.fromListWith (+) [(name, 1 :: Int) | set <- sets, name <- toList set]
     count name = Map.findWithDefault 0 name counts
-
--- | The text as Markdown code.
-code :: Text -> Text
-code t = "`" <> t <> "`"

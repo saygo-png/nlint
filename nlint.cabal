@@ -47,6 +47,8 @@ library
   exposed-modules:
     Check
     Checks
+    Checks.Nixpkgs
+    Checks.Nixvim
     Fix
     Idea
     Lint

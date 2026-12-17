@@ -10,8 +10,7 @@
 let
   own = own;
 in x: {
-  inherit own;
-  inherit x;
+  inherit own x;
   set = rec { y = y; };
   inner = let
     b = 1;

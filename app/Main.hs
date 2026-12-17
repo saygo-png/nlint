@@ -11,6 +11,7 @@ import System.IO (hSetEncoding, utf8)
 
 data Options = Options
   { fix :: Bool
+  , nixpkgs :: Bool
   , nixvim :: Bool
   , toStdout :: Bool
   , files :: NonEmpty FilePath
@@ -27,6 +28,7 @@ parserInfo =
   where
     options = do
       fix <- switch (long "fix" <> short 'f' <> help "Fix what can be fixed safely, in place, then print what is left")
+      nixpkgs <- switch (long "nixpkgs" <> help "Also run the checks for nixpkgs and NixOS modules")
       nixvim <- switch (long "nixvim" <> help "Also run the checks for nixvim configurations")
       toStdout <- switch (long "stdout" <> help "With --fix, print the fixed file instead of writing it")
       files <- (:|) <$> file <*> many file
@@ -42,7 +44,8 @@ main = do
   opts <- execParser parserInfo
   when (opts.toStdout && (not opts.fix || length opts.files > 1)) $ die "--stdout needs --fix and exactly one file"
   inputs <- forM (toList opts.files) $ \path -> (path,) . decodeUtf8 <$> readFileBS path
-  linted <- lintFiles (checksFor opts.nixvim) opts.fix inputs
+  let groups = [Nixpkgs | opts.nixpkgs] <> [Nixvim | opts.nixvim]
+  linted <- lintFiles (checksFor groups) opts.fix inputs
   results <- forM (zip inputs linted) $ \((path, input), result) ->
     case result of
       Left err -> Nothing <$ T.hPutStrLn stderr err

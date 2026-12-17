@@ -1,0 +1,7 @@
+2:1-2:8 emptyPattern "{ ... }" -> "_" (fix)
+2:1-5:2 moduleFunction "{ ... }:\n{\n  services.foo.enable = true;\n}" -> "{\n  services.foo.enable = true;\n}" (fix)
+--- fixed
+# A module that takes nothing from its arguments.
+{
+  services.foo.enable = true;
+}

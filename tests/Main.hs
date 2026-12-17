@@ -23,7 +23,7 @@ main = do
       [ testGroup "golden" (map golden cases)
       , testCase "nixvim checks are off by default" $ do
           input <- decodeUtf8 <$> readFileBS "tests/nixvim.nix"
-          linted <- lintOne (checksFor False) False "tests/nixvim.nix" input
+          linted <- lintOne (checksFor []) False "tests/nixvim.nix" input
           assertBool "useRaw ran" (all ((/= "useRaw") . (.hint)) linted.ideas)
       , testProperty "position counts lines and characters" . forAll (toText <$> listOf (elements "a \t\nä")) $ \t ->
           let src = mkSource t
@@ -36,8 +36,8 @@ main = do
 golden :: FilePath -> TestTree
 golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden") $ do
   input <- decodeUtf8 <$> readFileBS path
-  -- The nixvim checks run on the nixvim cases only, as they do with --nixvim.
-  let checks = checksFor ("nixvim" `isPrefixOf` takeBaseName path)
+  -- Cases named after a group run with its checks, as with --nixvim or --nixpkgs.
+  let checks = checksFor [g | (prefix, g) <- [("nixvim", Nixvim), ("nixpkgs", Nixpkgs)], prefix `isPrefixOf` takeBaseName path]
   linted <- lintOne checks False path input
   fixed <- lintOne checks True path input
   traverse_ (assertFailure . toString) fixed.problem

@@ -16,7 +16,7 @@ main :: IO ()
 main = do
   files <- forM ["lists.nix", "nginx.nix", "all-packages.nix"] $ \name ->
     (name,) . decodeUtf8 <$> readFileBS ("bench/data/" <> name)
-  let checks = checksFor False
+  let checks = checksFor []
       largest = filter ((== "all-packages.nix") . fst) files
       -- Many smaller files, like a repository.
       repository = concat (replicate 8 (take 2 files))
@@ -27,11 +27,11 @@ main = do
   defaultMain
     . map (localOption WallTime)
     $ [ bgroup "nixon" (each (\_ -> fmap isRight . Nixon.parse))
-      , bgroup "parse" (each (\_ -> fmap (either (const 0) (length . universe)) . parse . mkSource))
+      , bgroup "parse" (each (\_ -> fmap (either (const 0) (length . universe . fst)) . parse . mkSource))
       , bgroup "lint" (each (lint checks False))
       , bgroup "lint without checks" (each (lint [] False))
       , bgroup "fix" (each (lint checks True))
       , bench "lint 16 files" (nfIO (lintFiles checks False repository))
       , bench "fix 16 files" (nfIO (lintFiles checks True repository))
-      , bgroup "each check on all-packages.nix" [bench (toString c.name) (nfIO (lintFiles [c] False largest)) | c <- checksFor True]
+      , bgroup "each check on all-packages.nix" [bench (toString c.name) (nfIO (lintFiles [c] False largest)) | c <- checksFor [Nixpkgs, Nixvim]]
       ]

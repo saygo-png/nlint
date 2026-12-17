@@ -39,8 +39,15 @@ module Check (
 
   -- * The file
   isBound,
+  isDefined,
+  isRoot,
   hasParens,
   sourceOf,
+
+  -- * Helpers
+  atomCode,
+  builtin,
+  code,
 
   -- * Running
   Context,
@@ -53,7 +60,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Fix (applyEdits)
 import Idea
-import Relude
+import Relude hiding (universe)
 import Source
 import Syntax
 
@@ -86,11 +93,21 @@ data Context = Context
   { source :: Source
   , bound :: Set Text
   -- ^ Every name bound anywhere in the file, see 'boundNames'.
+  , defined :: Set Text
+  -- ^ Every name a binding anywhere in the file defines, in sets too.
+  , root :: Range
+  -- ^ Where the file's expression is.
   }
 
 -- | What checks know about the file, from its source and syntax tree.
 context :: Source -> Expr -> Context
-context source ast = Context{source, bound = boundNames ast}
+context source ast =
+  Context
+    { source
+    , bound = boundNames ast
+    , defined = foldMap (bindingNames . bindingsOf) (universe ast)
+    , root = ast.range
+    }
 
 -- | The ideas of the checks about one node.
 runChecks :: Context -> [Check] -> Expr -> [Idea]
@@ -273,8 +290,8 @@ removeKeepingComments :: (Located a) => a -> Change
 removeKeepingComments target = Change $ do
   r <- range target
   src <- askSource
-  let code = codeRuns src r
-      gaps = zip (r.begin : map (.end) code) (map (.begin) code <> [r.end])
+  let runs = codeRuns src r
+      gaps = zip (r.begin : map (.end) runs) (map (.begin) runs <> [r.end])
       -- Code with only whitespace between it goes together, like @[ ]@, so tidying removes its line.
       merge = \case
         a : b : rest | T.all isSpace (slice src a.end b.begin) -> merge (Range a.begin b.end : rest)
@@ -283,7 +300,7 @@ removeKeepingComments target = Change $ do
   pure
     $ if T.all isSpace (T.concat [slice src a b | (a, b) <- gaps])
       then [Edit r.begin r.end ""]
-      else [Edit c.begin c.end "" | c <- merge code]
+      else [Edit c.begin c.end "" | c <- merge runs]
 
 -- | The stretches of code between the whitespace and comments.
 codeRuns :: Source -> Range -> [Range]
@@ -406,6 +423,18 @@ parameters lambda = do
 isBound :: Text -> Lint Bool
 isBound name = Lint (asks (Set.member name . (.context.bound)))
 
+-- | Whether a binding anywhere in the file defines the name, in a set too.
+--
+-- > isDefined "optional"  -- True in nixpkgs' lib/lists.nix, which defines it
+isDefined :: Text -> Lint Bool
+isDefined name = Lint (asks (Set.member name . (.context.defined)))
+
+-- | Whether the node is the file's expression.
+--
+-- > isRoot e  -- True for the { ... } of _: { ... }, if that's the whole file
+isRoot :: Expr -> Lint Bool
+isRoot e = Lint (asks ((== e.range) . (.context.root)))
+
 -- | Whether the node is written in parentheses.
 --
 -- > hasParens x  -- True for the x of f (x), and of f ((x))
@@ -425,3 +454,29 @@ sourceOf target = do
 -- | The text of the file.
 askSource :: Lint Source
 askSource = Lint (asks (.context.source))
+
+-- * Helpers
+
+-- | The code of the node, in parentheses unless it's an atom.
+--
+-- > atomCode x  -- (f y) for the f y of !(f y), and x.y for x.y
+atomCode :: Expr -> Lint Text
+atomCode x = do
+  xCode <- sourceOf x
+  pure (if isAtom x then xCode else "(" <> xCode <> ")")
+
+-- | The name of @builtins.name@, unless the file binds @builtins@ to something else.
+--
+-- > "toPath" <- builtin e  -- for builtins.toPath
+builtin :: Expr -> Lint Text
+builtin e = do
+  Select (Sym "builtins") [name] <- pure e
+  rebound <- isBound "builtins"
+  guard (not rebound)
+  pure name
+
+-- | The text as Markdown code.
+--
+-- > code "rec"  -- `rec`
+code :: Text -> Text
+code t = "`" <> t <> "`"
