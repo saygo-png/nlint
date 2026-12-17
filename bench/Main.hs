@@ -1,0 +1,33 @@
+-- | How long linting and fixing take, on files from nixpkgs (see licenses/nixpkgs-license.txt).
+-- Run @cabal bench@, or @cabal bench --benchmark-options='+RTS -N1'@ to compare with one core.
+module Main (main) where
+
+import Check (Check (..))
+import Lint
+import Nix (parseNixTextLoc)
+import Relude hiding (universe)
+import Syntax (universe)
+import Test.Tasty (localOption)
+import Test.Tasty.Bench
+
+main :: IO ()
+main = do
+  files <- forM ["lists.nix", "nginx.nix", "all-packages.nix"] $ \name ->
+    (name,) . decodeUtf8 <$> readFileBS ("bench/data/" <> name)
+  let checks = checksFor False
+      largest = maybe "" snd (find ((== "all-packages.nix") . fst) files)
+      -- Many smaller files, like a repository.
+      repository = concat (replicate 8 (take 2 files))
+      each :: (NFData a) => (FilePath -> Text -> a) -> [Benchmark]
+      each f = [bench name (nf (f name) text) | (name, text) <- files]
+  -- Wall-clock time, as CPU time adds up the time of every core.
+  defaultMain
+    . map (localOption WallTime)
+    $ [ bgroup "parse" (each (\_ -> either (const 0) (length . universe) . parseNixTextLoc))
+      , bgroup "lint" (each (\_ -> lintText checks))
+      , bgroup "lint without checks" (each (\_ -> lintText []))
+      , bgroup "fix" (each (lintFile checks True))
+      , bench "lint 16 files" (nf (lintFiles checks False) repository)
+      , bench "fix 16 files" (nf (lintFiles checks True) repository)
+      , bgroup "each check on all-packages.nix" [bench (toString c.name) (nf (lintText [c]) largest) | c <- checksFor True]
+      ]

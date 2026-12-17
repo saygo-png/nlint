@@ -4,6 +4,7 @@ module Checks (defaultChecks, nixvimChecks) where
 import Check
 import Data.Char (isSpace)
 import Data.List (unsnoc)
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Nix (Binding (..), NExprLoc)
@@ -115,21 +116,20 @@ unusedLetBind = Check "unusedLetBind" $ \case
 unusedArg :: Check
 unusedArg = Check "unusedArg" $ \case
   e@(Lambda arg body) -> do
-    guard (unusedIn body arg)
+    guard (unused (freeVars body) arg)
     replace (tokenAt e arg) "_" (code arg <> " is never used")
   e@(SetLambda formals variadic args body) -> do
-    let defaults = mapMaybe snd formals
-        unused name = unusedIn body name && not (any (`uses` name) defaults)
+    let unused' = unused (freeVars body <> foldMap freeVars (mapMaybe snd formals))
     forEach formals $ \(name, _) -> do
-      guard (unused name)
+      guard (unused' name)
       -- Without `...`, calling it with the argument would become an error.
       fixOnlyIf variadic $ suggest (parameters e) (code name <> " is never used") [remove (formal e name)]
     forEach (maybeToList args) $ \name -> do
-      guard (unused name)
+      guard (unused' name)
       suggest (parameters e) (code name <> " is never used") [remove (argsPattern e)]
   _ -> pass
   where
-    unusedIn body name = not ("_" `T.isPrefixOf` name) && not (body `uses` name)
+    unused used name = not ("_" `T.isPrefixOf` name) && name `Set.notMember` used
 
 -- | @rec { a = 1; }@.
 unneededRec :: Check
@@ -220,7 +220,7 @@ unfortunateArgName = Check "unfortunateArgName" $ \case
   Lambda arg body -> forEach (concatMap bindingsOf (universe body)) $ \binding -> do
     Bind [name] (Sym value) <- pure binding
     -- Renamed, the argument must not take the place of something else called that.
-    guard (value == arg && name /= arg && not (body `uses` name) && name `Set.notMember` boundNames body)
+    guard (value == arg && name /= arg && name `Set.notMember` (freeVars body <> boundNames body))
     report binding ("Calling the argument " <> code name <> " would allow " <> code ("inherit " <> name <> ";"))
   _ -> pass
 
@@ -317,8 +317,7 @@ manualInheritFrom = Check "manualInheritFrom" $ \e ->
 -- | @{ a.x = 1; a.y = 2; a.z = 3; }@ could be @{ a = { x = 1; y = 2; z = 3; }; }@.
 repeatedKeys :: Check
 repeatedKeys = Check "repeatedKeys" $ \case
-  Set bindings -> forEach (ordNub [key | Bind (key : _) _ <- bindings]) $ \key -> do
-    let same = [(b, rest) | b@(Bind (k : rest) _) <- bindings, k == key]
+  Set bindings -> forEach (Map.toList (Map.fromListWith (flip (<>)) [(key, [(b, rest)]) | b@(Bind (key : rest) _) <- bindings])) $ \(key, same) -> do
     (firstBinding, _ : _) : _ <- pure same
     guard (length same >= 3)
     report firstBinding (code key <> " is set " <> show (length same) <> " times, " <> code (key <> " = { ... };") <> " would say it once")

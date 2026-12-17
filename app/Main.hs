@@ -41,9 +41,9 @@ main = do
   traverse_ (`hSetEncoding` utf8) [stdout, stderr]
   opts <- execParser parserInfo
   when (opts.toStdout && (not opts.fix || length opts.files > 1)) $ die "--stdout needs --fix and exactly one file"
-  results <- forM (toList opts.files) $ \path -> do
-    input <- decodeUtf8 <$> readFileBS path
-    case lintFile (checksFor opts.nixvim) opts.fix path input of
+  inputs <- forM (toList opts.files) $ \path -> (path,) . decodeUtf8 <$> readFileBS path
+  results <- forM (zip inputs (lintFiles (checksFor opts.nixvim) opts.fix inputs)) $ \((path, input), result) ->
+    case result of
       Left err -> Nothing <$ T.hPutStrLn stderr err
       Right linted -> do
         traverse_ (\note -> T.hPutStrLn stderr (toText path <> ": " <> note)) linted.notes

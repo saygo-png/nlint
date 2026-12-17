@@ -3,5 +3,5 @@ optimization: 2
 split-sections: True
 executable-stripping: True
 documentation: False
-benchmarks: False
+benchmarks: True
 tests: True

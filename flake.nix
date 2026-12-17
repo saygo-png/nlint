@@ -47,7 +47,9 @@
     checks = eachSystem (system: pkgs: {
       nlint = pkgs.callPackage ./nix/package.nix {
         niceHaskell = niceHaskell.lib.forPkgs pkgs;
+        # Builds the benchmarks too, which also puts their dependencies in the dev shell.
         doCheck = true;
+        doBenchmark = true;
       };
       pre-commit-check = git-hooks.lib.${system}.run {
         package = pkgs.prek;

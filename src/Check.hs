@@ -233,9 +233,11 @@ codeRuns src r = go (skipTrivia src r.begin)
   where
     go i
       | i >= r.end = []
-      | otherwise = let j = min r.end (i + max 1 (codeLength (T.drop i src.text))) in Range i j : go (skipTrivia src j)
-    codeLength t = case T.uncons t of
-      Just (c, rest) | not (isSpace c || c == '#' || "/*" `T.isPrefixOf` t) -> 1 + codeLength rest
+      | otherwise = let j = min r.end (i + max 1 (codeLength (from src i))) in Range i j : go (skipTrivia src j)
+    codeLength :: String -> Int
+    codeLength = \case
+      '/' : '*' : _ -> 0
+      c : rest | not (isSpace c || c == '#') -> 1 + codeLength rest
       _ -> 0
 
 -- * Places
@@ -259,30 +261,24 @@ instance Located NExprLoc where
   extent = written
   range e = do
     src <- askSource
-    childStarts <- traverse (fmap (.begin) . written) (toList (node e))
-    let
-      -- `(a) + (b)` starts and ends with parentheses too, but its first child starts with it.
-      insideParens r
-        | slice src r.begin (r.begin + 1) == "("
-        , slice src (r.end - 1) r.end == ")"
-        , r.begin `notElem` childStarts =
-            insideParens (trimmed src (Range (r.begin + 1) (r.end - 1)))
-        | otherwise = r
-    insideParens <$> written e
+    r <- written e
+    let parens r' = slice src r'.begin (r'.begin + 1) == "(" && slice src (r'.end - 1) r'.end == ")"
+    if not (parens r)
+      then pure r
+      else do
+        -- @(a) + (b)@ starts and ends with parentheses too, but its first child starts with one.
+        childStarts <- traverse (fmap (.begin) . written) (children e)
+        let inside r'
+              | parens r' && r'.begin `notElem` childStarts = inside (trim src (Range (r'.begin + 1) (r'.end - 1)))
+              | otherwise = r'
+        pure (inside r)
 
 -- | The node as written, with its parentheses. hnix includes them in the node,
 -- and the whitespace at the end of the file in the top node.
 written :: NExprLoc -> Lint Range
 written e = do
   src <- askSource
-  trimmed src <$> spanRange (spanOf e)
-
--- | The range without the whitespace at its start and end.
-trimmed :: Source -> Range -> Range
-trimmed src r =
-  let text = slice src r.begin r.end
-      leading = T.length (T.takeWhile isSpace text)
-   in Range (r.begin + leading) (r.begin + T.length (T.dropWhileEnd isSpace text))
+  trim src <$> spanRange (spanOf e)
 
 -- | A place that has to be looked for, like 'tokenAt'.
 instance (Located a) => Located (Lint a) where

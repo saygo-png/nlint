@@ -125,6 +125,14 @@ Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
 Add the check to `defaultChecks` (or `nixvimChecks`) and a `tests/NAME.nix` for it.
 Cases whose name starts with `nixvim` run with the nixvim checks.
 
+== Benchmarks
+
+`cabal bench` times parsing, linting and fixing files from nixpkgs (`bench/data`),
+lots of files at once, and each check on its own.
+`cabal bench --benchmark-options='+RTS -N1'` runs them on one core.
+Files are linted in parallel, and so are the nodes of a file, but parsing a file is not:
+on a big file it is most of the time.
+
 == Tests
 
 `cabal test` lints and fixes every `tests/*.nix` and compares that with `tests/*.golden`.

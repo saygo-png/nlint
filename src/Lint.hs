@@ -1,9 +1,11 @@
+{-# LANGUAGE DeriveAnyClass #-}
+
 -- | Linting and fixing files. Pure: reading and writing them is up to the caller.
-module Lint (lintText, lintFile, Linted (..), checksFor, ideasJSON) where
+module Lint (lintText, lintFile, lintFiles, Linted (..), checksFor, ideasJSON) where
 
 import Check (Check, context, runChecks)
 import Checks
-import Control.Parallel.Strategies (parListChunk, rdeepseq, withStrategy)
+import Control.Parallel.Strategies (parList, parListChunk, rdeepseq, withStrategy)
 import Data.Aeson (Value, object, (.=))
 import Data.Aeson.Encode.Pretty (Config (..), Indent (..), defConfig, encodePretty')
 import Data.Containers.ListUtils (nubOrdOn)
@@ -41,6 +43,8 @@ data Linted = Linted
   , notes :: [Text]
   -- ^ What fixing did, and why it stopped early.
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 -- | Lints the file at the path, fixing it if asked, or says why it doesn't parse.
 lintFile :: [Check] -> Bool -> FilePath -> Text -> Either Text Linted
@@ -50,6 +54,10 @@ lintFile checks fixing path input = do
       n = length r.applied
       fixed = ["fixed " <> show n <> (if n == 1 then " idea" else " ideas") | n > 0]
   pure $ if fixing then Linted r.text r.remaining (maybeToList r.problem <> fixed) else Linted input ideas []
+
+-- | 'lintFile' for each file, in parallel.
+lintFiles :: [Check] -> Bool -> [(FilePath, Text)] -> [Either Text Linted]
+lintFiles checks fixing = withStrategy (parList rdeepseq) . map (uncurry (lintFile checks fixing))
 
 -- | The ideas of the files as JSON.
 ideasJSON :: [(FilePath, Idea)] -> LByteString

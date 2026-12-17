@@ -8,6 +8,8 @@ module Source (
   offsetToPos,
   lineColumn,
   slice,
+  from,
+  trim,
   skipTrivia,
   setPattern,
 ) where
@@ -26,16 +28,18 @@ data Range = Range {begin :: Int, end :: Int}
   deriving stock (Show, Eq)
 
 -- | The text of a file, indexed for converting positions to offsets.
+-- An array, as finding the nth character of a 'Text' means reading the n before it.
 data Source = Source
-  { text :: Text
-  -- ^ The whole file.
+  { chars :: U.Vector Char
   , lineStarts :: U.Vector Int
   -- ^ Offset of the first character of each line.
   }
 
 -- | Indexes the text.
 mkSource :: Text -> Source
-mkSource text = Source{text, lineStarts = U.fromList (0 : [i + 1 | (i, '\n') <- zip [0 ..] (toString text)])}
+mkSource text = Source{chars, lineStarts = U.cons 0 (U.map (+ 1) (U.elemIndices '\n' chars))}
+  where
+    chars = U.fromList (toString text)
 
 -- | The line and column of a position, counting from 1.
 lineColumn :: NSourcePos -> (Int, Int)
@@ -47,15 +51,18 @@ posToOffset :: Source -> NSourcePos -> Maybe Int
 posToOffset src pos = do
   let (line, col) = lineColumn pos
   lineStart <- src.lineStarts U.!? (line - 1)
-  let lineText = toString (T.takeWhile (/= '\n') (T.drop lineStart src.text))
-  (lineStart +) <$> elemIndex col (scanl nextColumn 1 lineText)
+  let before = U.take (col - 1) (U.drop lineStart src.chars)
+      -- Without tabs, a column is a character.
+      untabbed = lineStart + col - 1 <$ guard (U.length before == col - 1 && U.all (\c -> c /= '\t' && c /= '\n') before)
+  untabbed <|> (lineStart +) <$> elemIndex col (scanl nextColumn 1 (takeWhile (/= '\n') (from src lineStart)))
 
 -- | The position of an offset, the inverse of 'posToOffset'.
 offsetToPos :: Source -> Path -> Int -> Maybe NSourcePos
 offsetToPos src name offset = do
-  guard (offset >= 0 && offset <= T.length src.text)
+  guard (offset >= 0 && offset <= U.length src.chars)
   let line = U.length (U.takeWhile (<= offset) src.lineStarts)
-      col = T.foldl' nextColumn 1 (slice src (src.lineStarts U.! (line - 1)) offset)
+      lineStart = src.lineStarts U.! (line - 1)
+      col = foldl' nextColumn 1 (take (offset - lineStart) (from src lineStart))
   pure $ NSourcePos name (NPos (mkPos line)) (NPos (mkPos col))
 
 -- | The column after the character. A tab moves to the next tab stop.
@@ -66,21 +73,35 @@ nextColumn col c = if c == '\t' then col + tab - ((col - 1) `rem` tab) else col 
 
 -- | The text from the first offset up to the second.
 slice :: Source -> Int -> Int -> Text
-slice src begin end = T.take (end - begin) (T.drop begin src.text)
+slice src begin end = toText (take (end - begin) (from src begin))
 
--- | The text in the span, or Nothing if it is not in the text.
+-- | The characters from the offset to the end, read as they're needed.
+from :: Source -> Int -> String
+from src offset = U.toList (U.drop (max 0 offset) src.chars)
+
+-- | The range without the whitespace at its start and end.
+trim :: Source -> Range -> Range
+trim src r = Range begin (max begin end)
+  where
+    spaceAt i = maybe False isSpace (src.chars U.!? i)
+    begin = r.begin + length (takeWhile spaceAt [r.begin .. r.end - 1])
+    end = r.end - length (takeWhile spaceAt [r.end - 1, r.end - 2 .. r.begin])
+
 -- | Skips whitespace and comments from an offset.
 skipTrivia :: Source -> Int -> Int
-skipTrivia src offset = offset + go (T.drop offset src.text)
+skipTrivia src offset = offset + go (from src offset)
   where
-    go t
-      | Just (c, rest) <- T.uncons t, isSpace c = 1 + go rest
-      | Just rest <- T.stripPrefix "#" t =
-          let (comment, rest') = T.break (== '\n') rest in 1 + T.length comment + go rest'
-      | Just rest <- T.stripPrefix "/*" t =
-          let (comment, rest') = T.breakOn "*/" rest
-           in if T.null rest' then 0 else 4 + T.length comment + go (T.drop 2 rest')
-      | otherwise = 0
+    go = \case
+      c : rest | isSpace c -> 1 + go rest
+      '#' : rest -> let (comment, rest') = break (== '\n') rest in 1 + length comment + go rest'
+      '/' : '*' : rest -> maybe 0 (\n -> 2 + n + go (drop n rest)) (commentEnd rest)
+      _ -> 0
+    -- The length of a block comment after its @/*@, up to and with its @*/@.
+    commentEnd :: String -> Maybe Int
+    commentEnd = \case
+      '*' : '/' : _ -> Just 2
+      _ : rest -> (1 +) <$> commentEnd rest
+      [] -> Nothing
 
 -- | Where the parts of a set pattern like @args\@{ a, b ? 1, ... }@ are.
 data SetPattern = SetPattern
@@ -107,7 +128,7 @@ setPattern src start formals = do
       }
   where
     at i token = slice src i (i + T.length token) == token
-    identifierLength i = T.length (T.takeWhile (\c -> isAlphaNum c || c `elem` ("_'-" :: String)) (T.drop i src.text))
+    identifierLength i = length (takeWhile (\c -> isAlphaNum c || c `elem` ("_'-" :: String)) (from src i))
 
     argsBefore = do
       let n = identifierLength start
