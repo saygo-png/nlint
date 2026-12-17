@@ -210,7 +210,7 @@ freeVarCounts e = case node e of
   NAbs params body -> (counts body <+> inAll params) `without` paramNames params
   NLet bindings body -> scoped bindings (counts body)
   NSet Recursive bindings -> scoped bindings mempty
-  NSet NonRecursive bindings -> inBindings bindings <+> plainInherits' bindings
+  NSet NonRecursive bindings -> inBindings bindings <+> inherited bindings
   other -> inAll other
   where
     counts = freeVarCounts
@@ -219,10 +219,10 @@ freeVarCounts e = case node e of
     inAll = foldl' (\acc x -> acc <+> counts x) mempty
     without m names = Map.withoutKeys m names
     -- In a let or rec set the bindings see each other, but `inherit x;` takes x from outside.
-    scoped bindings inner = ((inBindings bindings <+> inner) `without` bindingNames bindings) <+> plainInherits' bindings
+    scoped bindings inner = ((inBindings bindings <+> inner) `without` bindingNames bindings) <+> inherited bindings
     inBindings :: [Binding NExprLoc] -> Map Text Int
     inBindings = foldl' (\acc b -> acc <+> inAll b) mempty
-    plainInherits' bindings = Map.fromListWith (+) [(coerce name, 1) | Inherit Nothing names _ <- bindings, name <- names]
+    inherited bindings = Map.fromSet (const 1) (plainInherits bindings)
 
 -- | The variables the expression takes from outside it.
 freeVars :: NExprLoc -> Set Text

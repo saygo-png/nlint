@@ -2,7 +2,8 @@
 module Checks (defaultChecks, nixvimChecks) where
 
 import Check
-import Data.Char (isAlpha, isAlphaNum, isAscii, isSpace)
+import Data.Char (isSpace)
+import Data.List (unsnoc)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Nix (Binding (..), NExprLoc)
@@ -70,14 +71,11 @@ emptyInherit = Check "emptyInherit" $ \e ->
 
 -- | @builtins.map@ is @map@.
 globalBuiltins :: Check
-globalBuiltins = Check "globalBuiltins" $ \case
-  e@(Select (Sym "builtins") [name]) | name `Set.member` alwaysInScope -> do
-    builtinsRebound <- isBound "builtins"
-    shadowed <- isBound name
-    unless builtinsRebound
-      . fixOnlyIf (not shadowed)
-      $ replace e name (code "builtins" <> " not needed because " <> code name <> " is in the global scope")
-  _ -> pass
+globalBuiltins = Check "globalBuiltins" $ \e -> do
+  name <- builtin e
+  guard (name `Set.member` alwaysInScope)
+  shadowed <- isBound name
+  fixOnlyIf (not shadowed) $ replace e name (code "builtins" <> " not needed because " <> code name <> " is in the global scope")
 
 -- | The builtins Nix also puts in the global scope, as listed in
 -- <https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md>.
@@ -251,7 +249,7 @@ boolComparison = Check "boolComparison" $ \case
     -- Unless x is a bool. A null option, say, isn't true, but it's not false either.
     compared e x True = withoutFix $ unwrap e x "Comparing with a bool literal does nothing"
     compared e x False = do
-      negated <- negation x
+      negated <- ("!" <>) <$> atomCode x
       withoutFix $ replace e negated ("Comparing with a bool literal is a roundabout " <> code "!")
 
 -- | @!(a == b)@ is @(a != b)@.
@@ -263,12 +261,9 @@ boolSimplification = Check "boolSimplification" $ \case
 
 -- | @builtins.toPath@ is deprecated.
 deprecatedToPath :: Check
-deprecatedToPath = Check "deprecatedToPath" $ \case
-  e@(Select (Sym "builtins") ["toPath"]) -> do
-    builtinsRebound <- isBound "builtins"
-    unless builtinsRebound
-      $ report e (code "builtins.toPath" <> " is deprecated, " <> code "/. + s" <> " makes a path of a string")
-  _ -> pass
+deprecatedToPath = Check "deprecatedToPath" $ \e -> do
+  "toPath" <- builtin e
+  report e (code "builtins.toPath" <> " is deprecated, " <> code "/. + s" <> " makes a path of a string")
 
 -- | @[ ] ++ x@ is @x@.
 emptyListConcat :: Check
@@ -309,16 +304,15 @@ legacyLet = Check "legacyLet" $ \case
 manualInheritFrom :: Check
 manualInheritFrom = Check "manualInheritFrom" $ \e ->
   forEach (bindingsOf e) $ \binding -> do
+    -- Quoted names aren't plain, so they all can be written in an inherit.
     Bind [name] (Select scope path) <- pure binding
     Just (scopePath, key) <- pure (unsnoc path)
-    guard (key == name && all isIdentifier (name : scopePath))
+    guard (key == name)
     scopeCode <-
       if null scopePath
         then sourceOf scope
         else (<> foldMap ("." <>) scopePath) <$> sourceOf (extent scope)
     replace binding ("inherit (" <> scopeCode <> ") " <> name <> ";") "This is what inherit is for"
-  where
-    unsnoc xs = (,) <$> viaNonEmpty init xs <*> viaNonEmpty last xs
 
 -- | @{ a.x = 1; a.y = 2; a.z = 3; }@ could be @{ a = { x = 1; y = 2; z = 3; }; }@.
 repeatedKeys :: Check
@@ -347,9 +341,8 @@ uselessHasAttr = Check "uselessHasAttr" $ \case
     setCode <- sourceOf (extent set)
     selected <- sourceOf value
     guard (selected == setCode <> foldMap ("." <>) path)
-    fallbackCode <- sourceOf fallback
-    let new = selected <> " or " <> if isAtom fallback then fallbackCode else "(" <> fallbackCode <> ")"
-    replace e new ("This is what " <> code "or" <> " is for")
+    fallbackCode <- atomCode fallback
+    replace e (selected <> " or " <> fallbackCode) ("This is what " <> code "or" <> " is for")
   _ -> pass
 
 -- | @f (x)@, @a = (f x);@ and @let in (f x)@.
@@ -366,25 +359,19 @@ uselessParens = Check "uselessParens" $ \e -> do
     Nothing <- optional (tokenAfter x "or")
     suggest x "These parentheses do nothing" [removeParens x]
 
--- | @!x@, with parentheses if x needs them.
-negation :: NExprLoc -> Lint Text
-negation x = do
+-- | The code of the node, in parentheses unless it's an atom.
+atomCode :: NExprLoc -> Lint Text
+atomCode x = do
   xCode <- sourceOf x
-  pure $ case x of
-    App _ _ -> "!" <> xCode
-    HasAttr _ _ -> "!" <> xCode
-    _ | isAtom x -> "!" <> xCode
-    _ -> "!(" <> xCode <> ")"
+  pure (if isAtom x then xCode else "(" <> xCode <> ")")
 
-isIdentifier :: Text -> Bool
-isIdentifier t = case T.uncons t of
-  Just (c, rest) ->
-    isAscii c
-      && (isAlpha c || c == '_')
-      && T.all (\x -> isAscii x && (isAlphaNum x || x `elem` ("_'-" :: String))) rest
-      && t
-      `notElem` words "assert else if in inherit let or rec then with"
-  Nothing -> False
+-- | The name of @builtins.name@, unless the file binds @builtins@ to something else.
+builtin :: NExprLoc -> Lint Text
+builtin e = do
+  Select (Sym "builtins") [name] <- pure e
+  rebound <- isBound "builtins"
+  guard (not rebound)
+  pure name
 
 -- | The two list or set literals as one, laid out like the first.
 mergeLiterals :: NExprLoc -> NExprLoc -> NExprLoc -> Text -> Lint ()

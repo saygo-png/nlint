@@ -8,7 +8,6 @@ module Source (
   offsetToPos,
   lineColumn,
   slice,
-  sliceSpan,
   skipTrivia,
   setPattern,
 ) where
@@ -17,7 +16,7 @@ import Data.Char (isAlphaNum, isSpace)
 import Data.List (elemIndex)
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as U
-import Nix (NPos (..), NSourcePos (..), SrcSpan (..))
+import Nix (NPos (..), NSourcePos (..))
 import Nix.Utils (Path)
 import Relude hiding (span)
 import Text.Megaparsec.Pos (defaultTabWidth, mkPos, unPos)
@@ -70,9 +69,6 @@ slice :: Source -> Int -> Int -> Text
 slice src begin end = T.take (end - begin) (T.drop begin src.text)
 
 -- | The text in the span, or Nothing if it is not in the text.
-sliceSpan :: Source -> SrcSpan -> Maybe Text
-sliceSpan src span = slice src <$> posToOffset src span.getSpanBegin <*> posToOffset src span.getSpanEnd
-
 -- | Skips whitespace and comments from an offset.
 skipTrivia :: Source -> Int -> Int
 skipTrivia src offset = offset + go (T.drop offset src.text)
@@ -90,8 +86,6 @@ skipTrivia src offset = offset + go (T.drop offset src.text)
 data SetPattern = SetPattern
   { whole :: Range
   -- ^ From @args\@@ or @{@ to @}@ or @\@args@.
-  , names :: [Range]
-  -- ^ Each formal's name.
   , removals :: [Range]
   -- ^ What to remove to remove each formal: it, its default and a comma.
   , args :: Maybe Range
@@ -108,8 +102,7 @@ setPattern src start formals = do
   pure
     SetPattern
       { whole = Range start end
-      , names = map fst items
-      , removals = removals (map snd items)
+      , removals = removals items
       , args = prefix <|> suffix
       }
   where
@@ -129,7 +122,7 @@ setPattern src start formals = do
           n = identifierLength name
        in if at atSign "@" && n > 0 then (Just (Range afterClose (name + n)), name + n) else (Nothing, afterClose)
 
-    -- Each formal as (its name, its end and the comma after it), and where the `}` is.
+    -- Each formal as (its start, its end and the comma after it), and where the `}` is.
     go i = \case
       [] -> do
         let dots = skipTrivia src i
@@ -144,7 +137,7 @@ setPattern src start formals = do
             comma = if at next "," then Just next else Nothing
         guard (at nameBegin name && identifierLength nameBegin == T.length name)
         (items, close) <- go (maybe next (+ 1) comma) rest
-        pure ((Range nameBegin nameEnd, (nameBegin, itemEnd, comma)) : items, close)
+        pure ((nameBegin, itemEnd, comma) : items, close)
 
     -- With the comma after it, or else the one before it.
     removals items = zipWith removal (Nothing : map (\(_, _, c) -> c) items) items

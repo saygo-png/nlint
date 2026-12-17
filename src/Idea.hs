@@ -1,15 +1,10 @@
 {-# LANGUAGE DeriveAnyClass #-}
 
 -- | What checks find, and the edits that fix it.
-module Idea (Idea (..), Severity (..), Edit (..), fixable) where
+module Idea (Idea (..), Edit (..), fixable) where
 
 import Nix.Expr.Types.Annotated
 import Relude hiding (span)
-
--- | How much an idea matters.
-data Severity = Hint | Warning
-  deriving stock (Show, Generic)
-  deriving anyclass (NFData)
 
 -- | Replace the characters from 'begin' up to 'end' with 'replacement'.
 -- Offsets are into the text the idea was found in.
@@ -19,8 +14,7 @@ data Edit = Edit {begin :: Int, end :: Int, replacement :: Text}
 
 -- | Something a check found, with a suggestion and maybe a fix.
 data Idea = Idea
-  { severity :: Severity
-  , hint :: Text
+  { hint :: Text
   -- ^ The name of the check that found it, e.g. @\"negatedBool\"@.
   , span :: SrcSpan
   -- ^ Where it is.

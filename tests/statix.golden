@@ -1,7 +1,7 @@
 4:7-4:16 boolComparison "x == true" -> "x" (no fix)
 5:7-5:17 boolComparison "false != x" -> "x" (no fix)
 6:7-6:17 boolComparison "x == false" -> "!x" (no fix)
-7:7-7:20 boolComparison "(f x) != true" -> "!f x" (no fix)
+7:7-7:20 boolComparison "(f x) != true" -> "!(f x)" (no fix)
 8:14-8:28 boolComparison "set.z == false" -> "!set.z" (no fix)
 11:7-11:18 boolSimplification "!(x == set)" -> "(x != set)" (fix)
 12:12-12:21 boolSimplification "!(x == 1)" -> "(x != 1)" (fix)

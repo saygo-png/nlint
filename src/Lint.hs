@@ -1,5 +1,5 @@
--- | Running the checks on files.
-module Lint (lint, lintText, checksFor, Options (..)) where
+-- | Linting and fixing files. Pure: reading and writing them is up to the caller.
+module Lint (lintText, lintFile, Linted (..), checksFor, ideasJSON) where
 
 import Check (Check, context, runChecks)
 import Checks
@@ -8,26 +8,16 @@ import Data.Aeson (Value, object, (.=))
 import Data.Aeson.Encode.Pretty (Config (..), Indent (..), defConfig, encodePretty')
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Text qualified as T
-import Data.Text.IO qualified as T
 import Fix
 import Idea
 import Nix (SrcSpan (..), parseNixTextLoc)
-import Path
 import Relude hiding (span, universe)
 import Source (lineColumn)
 import Syntax (universe)
 
--- | What to do, from the command line.
-data Options = Options
-  { fix :: Bool
-  -- ^ Fix what can be fixed safely, in place.
-  , nixvim :: Bool
-  -- ^ Also run 'nixvimChecks'.
-  , toStdout :: Bool
-  -- ^ With --fix, print the fixed file instead of writing it.
-  , files :: NonEmpty (SomeBase File)
-  -- ^ The files to lint.
-  }
+-- | The checks to run, with the nixvim ones or not.
+checksFor :: Bool -> [Check]
+checksFor nixvim = defaultChecks <> (if nixvim then nixvimChecks else [])
 
 -- | Lints the text of a Nix file, or says why it doesn't parse.
 lintText :: [Check] -> Text -> Either Text [Idea]
@@ -42,41 +32,35 @@ lintText checks txt = do
     . withStrategy (parListChunk 64 rdeepseq)
     $ map ideasAt (universe ast)
 
--- | Lints or fixes each file, printing the ideas left as JSON.
--- Exits with 1 when an idea is left or a file fails to parse.
-lint :: Options -> IO ()
-lint opts = do
-  results <- traverse lintFile (toList opts.files)
-  let ideas = concat (catMaybes results)
-  unless opts.toStdout . putLBSLn . encodePretty' defConfig{confIndent = Spaces 2} $ map (uncurry ideaJSON) ideas
-  when (any isNothing results || not (null ideas)) exitFailure
-  where
-    checks = checksFor opts.nixvim
+-- | A linted file.
+data Linted = Linted
+  { text :: Text
+  -- ^ Its text, fixed if it was fixed.
+  , ideas :: [Idea]
+  -- ^ The ideas left in it.
+  , notes :: [Text]
+  -- ^ What fixing did, and why it stopped early.
+  }
 
-    lintFile :: SomeBase File -> IO (Maybe [(FilePath, Idea)])
-    lintFile file = do
-      let path = fromSomeFile file
-          say msg = T.hPutStrLn stderr (toText path <> ": " <> msg)
-      input <- decodeUtf8 <$> readFileBS path
-      case lintText checks input of
-        Left e -> T.hPutStrLn stderr (T.replace "<string>" (toText path) e) $> Nothing
-        Right ideas | not opts.fix -> pure (Just (map (path,) ideas))
-        Right ideas -> do
-          let r = fixText (lintText checks) input ideas
-              n = length r.applied
-          traverse_ say r.problem
-          unless (n == 0) $ say ("fixed " <> show n <> (if n == 1 then " idea" else " ideas"))
-          if opts.toStdout
-            then putText r.text
-            else when (r.text /= input) $ writeFileBS path (encodeUtf8 r.text)
-          pure (Just (map (path,) r.remaining))
+-- | Lints the file at the path, fixing it if asked, or says why it doesn't parse.
+lintFile :: [Check] -> Bool -> FilePath -> Text -> Either Text Linted
+lintFile checks fixing path input = do
+  ideas <- first (T.replace "<string>" (toText path)) (lintText checks input)
+  let r = fixText (lintText checks) input ideas
+      n = length r.applied
+      fixed = ["fixed " <> show n <> (if n == 1 then " idea" else " ideas") | n > 0]
+  pure $ if fixing then Linted r.text r.remaining (maybeToList r.problem <> fixed) else Linted input ideas []
+
+-- | The ideas of the files as JSON.
+ideasJSON :: [(FilePath, Idea)] -> LByteString
+ideasJSON = encodePretty' defConfig{confIndent = Spaces 2} . map (uncurry ideaJSON)
 
 -- | An idea in a file, as it's printed.
 ideaJSON :: FilePath -> Idea -> Value
 ideaJSON file i =
   object
     [ "file" .= file
-    , "severity" .= show @Text i.severity
+    , "severity" .= ("Hint" :: Text)
     , "hint" .= i.hint
     , "startLine" .= fst begin
     , "startColumn" .= snd begin
@@ -90,7 +74,3 @@ ideaJSON file i =
   where
     begin = lineColumn i.span.getSpanBegin
     end = lineColumn i.span.getSpanEnd
-
--- | The checks to run, with the nixvim ones or not.
-checksFor :: Bool -> [Check]
-checksFor nixvim = defaultChecks <> (if nixvim then nixvimChecks else [])

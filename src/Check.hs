@@ -161,8 +161,7 @@ emit target why edits = do
   span <- SrcSpan <$> position r.begin <*> position r.end
   let idea =
         Idea
-          { severity = Hint
-          , hint = env.check
+          { hint = env.check
           , span
           , from = slice src r.begin r.end
           , to = applyEdits (slice src r.begin r.end) . map local' <$> edits

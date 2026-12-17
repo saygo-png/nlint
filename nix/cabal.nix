@@ -1,6 +1,6 @@
 { mkDerivation, aeson, aeson-pretty, base, containers, data-fix
 , filepath, hnix, lib, megaparsec, optparse-applicative, parallel
-, path, relude, tasty, tasty-golden, tasty-hunit, tasty-quickcheck
+, relude, tasty, tasty-golden, tasty-hunit, tasty-quickcheck
 , vector
 }:
 mkDerivation {
@@ -11,11 +11,9 @@ mkDerivation {
   isExecutable = true;
   libraryHaskellDepends = [
     aeson aeson-pretty base containers data-fix hnix megaparsec
-    parallel path relude vector
+    parallel relude vector
   ];
-  executableHaskellDepends = [
-    base optparse-applicative path relude
-  ];
+  executableHaskellDepends = [ base optparse-applicative relude ];
   testHaskellDepends = [
     filepath hnix relude tasty tasty-golden tasty-hunit
     tasty-quickcheck
