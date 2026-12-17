@@ -75,15 +75,13 @@ expr d i = case (kind d i, exprs d cs) of
   (KLegacyLet, _) -> mk (NLegacyLet (bindings d cs))
   (KLetIn, [body]) -> mk (NLet (bindings d cs) body)
   (KIfThenElse, [c, yes, no]) -> mk (NIf c yes no)
-  (KAssert, [c, body]) -> mk (NAssert c body)
-  (KWith, [scope, body]) -> mk (NWith scope body)
   (KLambda, [body]) | Just ps <- params d cs -> mk (NAbs ps body)
   (KApply, [f, x]) -> mk (NApp f x)
   (KSelect, x : fallback) | [path] <- ofKind d KAttributePath cs -> mk (NSelect x (keys d path) (listToMaybe fallback))
   (KHasAttribute, [x]) | [path] <- ofKind d KAttributePath cs -> mk (NHasAttr x (keys d path))
   (KUnaryOperation, [x]) -> mk (NUnary (operator d cs) x)
   (KBinaryOperation, [a, b]) -> mk (NBinary (operator d cs) a b)
-  (_, parts) -> mk (NError parts)
+  (_, parts) -> mk (NOther parts)
   where
     cs = children d i
     r = tight d i
@@ -181,15 +179,13 @@ pattern KParenthesized = 65
 pattern KList = 66
 pattern KAttributeSet = 67
 
-pattern KBinding, KAttributePath, KInherit, KLetIn, KLegacyLet, KIfThenElse, KAssert, KWith, KLambda :: Kind
+pattern KBinding, KAttributePath, KInherit, KLetIn, KLegacyLet, KIfThenElse, KLambda :: Kind
 pattern KBinding = 68
 pattern KAttributePath = 69
 pattern KInherit = 70
 pattern KLetIn = 71
 pattern KLegacyLet = 72
 pattern KIfThenElse = 73
-pattern KAssert = 74
-pattern KWith = 75
 pattern KLambda = 76
 
 pattern KFormalSet, KFormal, KApply, KSelect, KHasAttribute, KUnaryOperation, KBinaryOperation :: Kind

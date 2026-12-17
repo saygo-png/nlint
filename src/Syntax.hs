@@ -1,4 +1,5 @@
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE RoleAnnotations #-}
 
 -- | The Nix syntax tree checks look at, and patterns for matching it.
 -- The patterns only match. To make code, write its text.
@@ -6,11 +7,15 @@ module Syntax (
   -- * The tree
   Expr (..),
   Node (..),
-  Binding (..),
-  Key (..),
-  Params (..),
-  SetParams (..),
-  Formal (..),
+  BindingF (..),
+  Binding,
+  KeyF (..),
+  Key,
+  ParamsF (..),
+  Params,
+  SetParamsF (..),
+  FormalF (..),
+  Formal,
 
   -- * Patterns
   pattern Sym,
@@ -63,70 +68,99 @@ data Expr = Expr
   -- ^ The expression itself.
   , extent :: Range
   -- ^ With the parentheses around it.
-  , node :: Node
+  , node :: Node Expr
   }
 
--- | What an expression is.
-data Node
+type role Node representational
+
+-- | What an expression is, with the expressions @e@ in it.
+-- Folding over it visits those, which is what 'children' does.
+data Node e
   = NVar Text
   | -- | Numbers and paths, with what's interpolated in a path.
-    NLit [Expr]
+    NLit [e]
   | NUri Text
   | -- | The text as written if nothing's interpolated, and what's interpolated.
-    NStr (Maybe Text) [Expr]
-  | NList [Expr]
+    NStr (Maybe Text) [e]
+  | NList [e]
   | -- | Whether it's @rec@.
-    NSet Bool [Binding]
-  | NLegacyLet [Binding]
-  | NLet [Binding] Expr
-  | NIf Expr Expr Expr
-  | NWith Expr Expr
-  | NAssert Expr Expr
-  | NAbs Params Expr
-  | NApp Expr Expr
+    NSet Bool [BindingF e]
+  | NLegacyLet [BindingF e]
+  | NLet [BindingF e] e
+  | NIf e e e
+  | NAbs (ParamsF e) e
+  | NApp e e
   | -- | The @or@ default.
-    NSelect Expr [Key] (Maybe Expr)
-  | NHasAttr Expr [Key]
+    NSelect e [KeyF e] (Maybe e)
+  | NHasAttr e [KeyF e]
   | -- | The operator, @!@ or @-@.
-    NUnary Text Expr
+    NUnary Text e
   | -- | The operator, like @++@.
-    NBinary Text Expr Expr
-  | -- | What a broken part of the file has inside.
-    NError [Expr]
+    NBinary Text e e
+  | -- | @with@, @assert@, and broken parts of the file.
+    NOther [e]
+  deriving stock (Foldable)
 
 -- | A binding with its place, @;@ included.
-data Binding
-  = NamedVar [Key] Expr Range
+type Binding = BindingF Expr
+
+type role BindingF representational
+
+-- | A binding with the expressions @e@ in it.
+data BindingF e
+  = NamedVar [KeyF e] e Range
   | -- | @inherit (scope) names;@
-    Inherit (Maybe Expr) [Text] Range
+    Inherit (Maybe e) [Text] Range
+  deriving stock (Foldable)
 
 -- | A part of an attribute path: a plain name, or a string or @${...}@.
-data Key = StaticKey Text | DynamicKey [Expr]
+type Key = KeyF Expr
+
+type role KeyF representational
+
+-- | A part of an attribute path with the expressions @e@ in it.
+data KeyF e = StaticKey Text | DynamicKey [e]
+  deriving stock (Foldable)
 
 -- | The parameters of a function.
-data Params
+type Params = ParamsF Expr
+
+type role ParamsF representational
+
+-- | Parameters with the expressions @e@ in their defaults.
+data ParamsF e
   = -- | @x:@
     Param Text
   | -- | @{ formals, ... }\@args:@
-    ParamSet SetParams
+    ParamSet (SetParamsF e)
+  deriving stock (Foldable)
+
+type role SetParamsF representational
 
 -- | @{ formals, ... }\@args@.
-data SetParams = SetParams
-  { formals :: [Formal]
+data SetParamsF e = SetParams
+  { formals :: [FormalF e]
   , variadic :: Bool
   , args :: Maybe (Text, Range)
   -- ^ The name, and where @args\@@ or @\@args@ is.
   , whole :: Range
   -- ^ All the parameters, without the @:@.
   }
+  deriving stock (Foldable)
 
 -- | A formal of a set pattern, like @b ? 1@.
-data Formal = Formal
+type Formal = FormalF Expr
+
+type role FormalF representational
+
+-- | A formal with the expression @e@ of its default.
+data FormalF e = Formal
   { name :: Text
-  , defaultValue :: Maybe Expr
+  , defaultValue :: Maybe e
   , removal :: Range
   -- ^ What to remove to remove it: it, its default and a comma.
   }
+  deriving stock (Foldable)
 
 -- | A variable, @x@.
 pattern Sym :: Text -> Expr
@@ -225,45 +259,12 @@ boolean = \case
   _ -> Nothing
 
 -- | The path as names, or Nothing if part of it is computed, like @\${x}@ or a string.
-staticPath :: [Key] -> Maybe [Text]
+staticPath :: [KeyF e] -> Maybe [Text]
 staticPath = traverse (\case StaticKey k -> Just k; DynamicKey _ -> Nothing)
 
 -- | The expressions right inside the expression.
 children :: Expr -> [Expr]
-children e = case e.node of
-  NVar _ -> []
-  NLit parts -> parts
-  NUri _ -> []
-  NStr _ parts -> parts
-  NList items -> items
-  NSet _ bindings -> foldMap bindingExprs bindings
-  NLegacyLet bindings -> foldMap bindingExprs bindings
-  NLet bindings body -> foldMap bindingExprs bindings <> [body]
-  NIf a b c -> [a, b, c]
-  NWith a b -> [a, b]
-  NAssert a b -> [a, b]
-  NAbs params body -> paramExprs params <> [body]
-  NApp f x -> [f, x]
-  NSelect x path fallback -> x : foldMap keyExprs path <> maybeToList fallback
-  NHasAttr x path -> x : foldMap keyExprs path
-  NUnary _ x -> [x]
-  NBinary _ a b -> [a, b]
-  NError parts -> parts
-
-bindingExprs :: Binding -> [Expr]
-bindingExprs = \case
-  NamedVar path value _ -> foldMap keyExprs path <> [value]
-  Inherit scope _ _ -> maybeToList scope
-
-keyExprs :: Key -> [Expr]
-keyExprs = \case
-  StaticKey _ -> []
-  DynamicKey parts -> parts
-
-paramExprs :: Params -> [Expr]
-paramExprs = \case
-  Param _ -> []
-  ParamSet ps -> mapMaybe (.defaultValue) ps.formals
+children e = toList e.node
 
 -- | Where the binding is, @;@ included.
 bindingRange :: Binding -> Range
@@ -327,7 +328,7 @@ boundNames = foldMap names . universe
 freeVarCounts :: Expr -> Map Text Int
 freeVarCounts e = case e.node of
   NVar v -> one (v, 1)
-  NAbs params body -> (counts body <+> inAll (paramExprs params)) `without` paramNames params
+  NAbs params body -> (counts body <+> inAll (toList params)) `without` paramNames params
   NLet bindings body -> scoped bindings (counts body)
   NSet True bindings -> scoped bindings mempty
   NLegacyLet bindings -> scoped bindings mempty
@@ -342,7 +343,7 @@ freeVarCounts e = case e.node of
     -- In a let or rec set the bindings see each other, but `inherit x;` takes x from outside.
     scoped bindings inner = ((inBindings bindings <+> inner) `without` bindingNames bindings) <+> inherited bindings
     inBindings :: [Binding] -> Map Text Int
-    inBindings = inAll . foldMap bindingExprs
+    inBindings = inAll . foldMap toList
     inherited bindings = Map.fromSet (const 1) (plainInherits bindings)
 
 -- | The variables the expression takes from outside it.
@@ -362,7 +363,7 @@ usesCount e = let counts = freeVarCounts e in \name -> Map.findWithDefault 0 nam
 -- | The variables the values (and inherit scopes) of the bindings use.
 -- Not the names of plain inherits, which come from outside the bindings.
 usedByBindings :: [Binding] -> Set Text
-usedByBindings = foldMap (foldMap freeVars . bindingExprs)
+usedByBindings = foldMap (foldMap freeVars)
 
 -- | The names @inherit name;@ takes from outside the bindings.
 plainInherits :: [Binding] -> Set Text
