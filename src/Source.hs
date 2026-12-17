@@ -86,16 +86,16 @@ skipTrivia src offset = offset + go (T.drop offset src.text)
            in if T.null rest' then 0 else 4 + T.length comment + go (T.drop 2 rest')
       | otherwise = 0
 
--- | Where the parts of a set pattern like `args@{ a, b ? 1, ... }` are.
+-- | Where the parts of a set pattern like @args\@{ a, b ? 1, ... }@ are.
 data SetPattern = SetPattern
   { whole :: Range
-  -- ^ From `args@` or `{` to `}` or `@args`.
+  -- ^ From @args\@@ or @{@ to @}@ or @\@args@.
   , names :: [Range]
   -- ^ Each formal's name.
   , removals :: [Range]
   -- ^ What to remove to remove each formal: it, its default and a comma.
   , args :: Maybe Range
-  -- ^ `args@` or `@args`.
+  -- ^ @args\@@ or @\@args@.
   }
 
 -- | Reads the set pattern starting at the offset, given the formals with

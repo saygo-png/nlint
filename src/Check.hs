@@ -266,7 +266,7 @@ instance (Located a) => Located (Lint a) where
   range = (>>= range)
   extent = (>>= extent)
 
--- | The whole binding, `;` included.
+-- | The whole binding, @;@ included.
 instance Located (Binding NExprLoc) where
   range = \case
     NamedVar _ value keyBegin -> do
@@ -309,21 +309,21 @@ through a b = Range <$> ((.begin) <$> range a) <*> ((.end) <$> extent b)
 upTo :: (Located a, Located b) => a -> b -> Lint Range
 upTo a b = Range <$> ((.begin) <$> range a) <*> ((.begin) <$> extent b)
 
--- | The formal of a lambda like `{ a, b ? 1 }: body`, with its default and a comma, for removing it.
+-- | The formal of a lambda like @{ a, b ? 1 }: body@, with its default and a comma, for removing it.
 formal :: NExprLoc -> Text -> Lint Range
 formal lambda name = do
   (formals, pat) <- setPatternOf lambda
   Just (_, r) <- pure (find ((== name) . fst) (zip formals pat.removals))
   pure r
 
--- | The `args@` or `@args` of a lambda like `args@{ a }: body`.
+-- | The @args\@@ or @\@args@ of a lambda like @args\@{ a }: body@.
 argsPattern :: NExprLoc -> Lint Range
 argsPattern lambda = do
   (_, pat) <- setPatternOf lambda
   Just r <- pure pat.args
   pure r
 
--- | The parameters of a lambda like `args@{ a, ... }: body`, without the `:`.
+-- | The parameters of a lambda like @args\@{ a, ... }: body@, without the @:@.
 parameters :: NExprLoc -> Lint Range
 parameters lambda = (.whole) . snd <$> setPatternOf lambda
 

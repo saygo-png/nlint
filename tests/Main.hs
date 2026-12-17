@@ -32,7 +32,7 @@ main = do
       ]
 
 -- | tests/NAME.golden holds the ideas found in tests/NAME.nix and the file after fixing.
--- Run `cabal test --test-options=--accept` to write the golden files.
+-- Run @cabal test --test-options=--accept@ to write the golden files.
 golden :: FilePath -> TestTree
 golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden") $ do
   input <- decodeUtf8 <$> readFileBS path

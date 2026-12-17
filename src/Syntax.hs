@@ -39,69 +39,69 @@ import Nix
 import Nix.Atoms (NAtom (NBool, NNull))
 import Relude hiding (span, universe)
 
--- | A variable, `x`.
+-- | A variable, @x@.
 pattern Sym :: Text -> NExprLoc
 pattern Sym name <- (node -> NSym (VarName name))
 
--- | `true` or `false`.
+-- | @true@ or @false@.
 pattern Bool :: Bool -> NExprLoc
 pattern Bool b <- (node -> NConstant (NBool b))
 
--- | `null`.
+-- | @null@.
 pattern Null :: NExprLoc
 pattern Null <- (node -> NConstant NNull)
 
--- | A string without interpolation, `"text"` or `''text''`.
+-- | A string without interpolation, @\"text\"@ or @\'\'text\'\'@.
 pattern Str :: Text -> NExprLoc
 pattern Str text <- (node -> NStr (plainString -> Just text))
 
--- | `[ items ]`.
+-- | @[ items ]@.
 pattern List :: [NExprLoc] -> NExprLoc
 pattern List items <- (node -> NList items)
 
--- | An attribute set that isn't `rec`.
+-- | An attribute set that isn't @rec@.
 pattern Set :: [Binding NExprLoc] -> NExprLoc
 pattern Set bindings <- (node -> NSet NonRecursive bindings)
 
--- | `rec { bindings }`.
+-- | @rec { bindings }@.
 pattern RecSet :: [Binding NExprLoc] -> NExprLoc
 pattern RecSet bindings <- (node -> NSet Recursive bindings)
 
--- | `let bindings in body`.
+-- | @let bindings in body@.
 pattern Let :: [Binding NExprLoc] -> NExprLoc -> NExprLoc
 pattern Let bindings body <- (node -> NLet bindings body)
 
--- | `!e`.
+-- | @!e@.
 pattern Not :: NExprLoc -> NExprLoc
 pattern Not e <- (node -> NUnary NNot e)
 
--- | `e.a.b` with a path of plain names and no `or` default.
+-- | @e.a.b@ with a path of plain names and no @or@ default.
 pattern Select :: NExprLoc -> [Text] -> NExprLoc
 pattern Select e path <- (node -> NSelect Nothing e (staticPath -> Just path))
 
--- | `f x`.
+-- | @f x@.
 pattern App :: NExprLoc -> NExprLoc -> NExprLoc
 pattern App f x <- (node -> NApp f x)
 
--- | `a // b`.
+-- | @a \/\/ b@.
 pattern Update :: NExprLoc -> NExprLoc -> NExprLoc
 pattern Update a b <- (node -> NBinary NUpdate a b)
 
--- | `a ++ b`.
+-- | @a ++ b@.
 pattern Concat :: NExprLoc -> NExprLoc -> NExprLoc
 pattern Concat a b <- (node -> NBinary NConcat a b)
 
--- | `x: body`.
+-- | @x: body@.
 pattern Lambda :: Text -> NExprLoc -> NExprLoc
 pattern Lambda arg body <- (node -> NAbs (Param (VarName arg)) body)
 
--- | `{ a, b ? default, ... }@args: body`: the formals with their defaults,
--- whether there's a `...`, the name of `@args` and the body.
+-- | @{ a, b ? default, ... }\@args: body@: the formals with their defaults,
+-- whether there's a @...@, the name of @\@args@ and the body.
 pattern SetLambda :: [(Text, Maybe NExprLoc)] -> Bool -> Maybe Text -> NExprLoc -> NExprLoc
 pattern SetLambda formals variadic args body <-
   (node -> NAbs (ParamSet (coerce -> args) ((== Variadic) -> variadic) (coerce -> formals)) body)
 
--- | `a.b = value;` with a path of plain names.
+-- | @a.b = value;@ with a path of plain names.
 pattern Bind :: [Text] -> NExprLoc -> Binding NExprLoc
 pattern Bind path value <- NamedVar (staticPath -> Just path) value _
 
@@ -113,7 +113,7 @@ node (Fix (AnnF _ e)) = e
 spanOf :: NExprLoc -> SrcSpan
 spanOf (Fix (AnnF span _)) = span
 
--- | The path as names, or Nothing if part of it is computed, like `${x}`.
+-- | The path as names, or Nothing if part of it is computed, like @\${x}@.
 staticPath :: NAttrPath r -> Maybe [Text]
 staticPath = traverse (\case StaticKey (VarName k) -> Just k; DynamicKey _ -> Nothing) . toList
 
@@ -163,7 +163,7 @@ boundNames = foldMap names . universe
       _ -> mempty
 
 -- | The variables the expression takes from outside it, with how often.
--- `inherit x;` counts as using `x`.
+-- @inherit x;@ counts as using @x@.
 freeVarCounts :: NExprLoc -> Map Text Int
 freeVarCounts e = case node e of
   NSym (VarName v) -> one (v, 1)
@@ -201,6 +201,6 @@ usesCount e name = Map.findWithDefault 0 name (freeVarCounts e)
 usedByBindings :: [Binding NExprLoc] -> Set Text
 usedByBindings = foldMap (foldMap freeVars)
 
--- | The names `inherit name;` takes from outside the bindings.
+-- | The names @inherit name;@ takes from outside the bindings.
 plainInherits :: [Binding r] -> Set Text
 plainInherits bindings = Set.fromList [coerce name | Inherit Nothing names _ <- bindings, name <- names]

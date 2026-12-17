@@ -31,11 +31,11 @@ defaultChecks =
   ]
 
 -- | For nixvim configurations, where they're right. Elsewhere they'd break things,
--- like NixOS modules, where `settings.x = null` means something.
+-- like NixOS modules, where @settings.x = null@ means something.
 nixvimChecks :: [Check]
 nixvimChecks = [useRaw]
 
--- | `!true` is `false`.
+-- | @!true@ is @false@.
 negatedBool :: Check
 negatedBool = Check "negatedBool" $ \case
   e@(Not (Bool b)) -> replace e new (code new <> " is clearer")
@@ -43,20 +43,20 @@ negatedBool = Check "negatedBool" $ \case
       new = bool "true" "false" b
   _ -> pass
 
--- | `let in x` is `x`.
+-- | @let in x@ is @x@.
 emptyLet :: Check
 emptyLet = Check "emptyLet" $ \case
   e@(Let [] body) -> unwrap e body "An empty let in does nothing"
   _ -> pass
 
--- | `inherit (x);` does nothing.
+-- | @inherit (x);@ does nothing.
 emptyInherit :: Check
 emptyInherit = Check "emptyInherit" $ \e ->
   forEach (bindingsOf e) $ \case
     b@(Inherit _ [] _) -> delete b "An empty inherit does nothing"
     _ -> pass
 
--- | `builtins.map` is `map`.
+-- | @builtins.map@ is @map@.
 globalBuiltins :: Check
 globalBuiltins = Check "globalBuiltins" $ \case
   e@(Select (Sym "builtins") [name]) | name `Set.member` alwaysInScope -> do
@@ -76,7 +76,7 @@ alwaysInScope =
     $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
       \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
 
--- | Nixvim drops nulls and empty tables from `settings` when it generates Lua.
+-- | Nixvim drops nulls and empty tables from @settings@ when it generates Lua.
 useRaw :: Check
 useRaw = Check "useRaw" $ \case
   Set bindings -> forEach [b | Bind ["settings"] value <- bindings, Set nested <- universe value, b <- nested] $ \b -> do
@@ -92,7 +92,7 @@ useRaw = Check "useRaw" $ \case
       Null -> Just ("__raw", "\"nil\"")
       _ -> Nothing
 
--- | `let x = 1; in 2`.
+-- | @let x = 1; in 2@.
 unusedLetBind :: Check
 unusedLetBind = Check "unusedLetBind" $ \case
   Let bindings body -> forEach (withOthers bindings) $ \(binding, others) -> do
@@ -101,7 +101,7 @@ unusedLetBind = Check "unusedLetBind" $ \case
     delete binding (code name <> " is never used")
   _ -> pass
 
--- | `x: 1`, `{ x }: 1` and `args@{ ... }: 1`.
+-- | @x: 1@, @{ x }: 1@ and @args\@{ ... }: 1@.
 unusedArg :: Check
 unusedArg = Check "unusedArg" $ \case
   e@(Lambda arg body) -> do
@@ -121,7 +121,7 @@ unusedArg = Check "unusedArg" $ \case
   where
     unusedIn body name = not ("_" `T.isPrefixOf` name) && not (body `uses` name)
 
--- | `rec { a = 1; }`.
+-- | @rec { a = 1; }@.
 unneededRec :: Check
 unneededRec = Check "unneededRec" $ \case
   e@(RecSet bindings) -> do
@@ -129,13 +129,13 @@ unneededRec = Check "unneededRec" $ \case
     delete (tokenAt e "rec") "Nothing in the set refers to the set's own names"
   _ -> pass
 
--- | `[ a ] ++ [ b ]` is `[ a b ]`.
+-- | @[ a ] ++ [ b ]@ is @[ a b ]@.
 listLiteralConcat :: Check
 listLiteralConcat = Check "listLiteralConcat" $ \case
   e@(Concat a@(List _) b@(List _)) -> mergeLiterals e a b "Two list literals can be one"
   _ -> pass
 
--- | `{ a = 1; } // { b = 2; }` is `{ a = 1; b = 2; }`.
+-- | @{ a = 1; } \/\/ { b = 2; }@ is @{ a = 1; b = 2; }@.
 setLiteralUpdate :: Check
 setLiteralUpdate = Check "setLiteralUpdate" $ \case
   e@(Update a@(Set as) b@(Set bs)) ->
@@ -154,14 +154,14 @@ setLiteralUpdate = Check "setLiteralUpdate" $ \case
       Inherit{} -> True
       _ -> False
 
--- | `x // {}` is `x`.
+-- | @x \/\/ {}@ is @x@.
 updateEmptySet :: Check
 updateEmptySet = Check "updateEmptySet" $ \case
   e@(Update x (Set [])) -> unwrap e x "Updating with an empty set does nothing"
   e@(Update (Set []) x) -> unwrap e x "Updating an empty set does nothing"
   _ -> pass
 
--- | `x: f x` is `f`.
+-- | @x: f x@ is @f@.
 etaReduce :: Check
 etaReduce = Check "etaReduce" $ \case
   e@(Lambda x (App f (Sym x')))
@@ -170,7 +170,7 @@ etaReduce = Check "etaReduce" $ \case
         withoutFix $ unwrap e f ("The function only passes " <> code x <> " on to another")
   _ -> pass
 
--- | `x: let a = 1; in a` is `let a = 1; in x: a`, which defines a once.
+-- | @x: let a = 1; in a@ is @let a = 1; in x: a@, which defines a once.
 freeLetInFunc :: Check
 freeLetInFunc = Check "freeLetInFunc" $ \case
   e@(Lambda x letIn@(Let bindings body)) -> do
@@ -181,7 +181,7 @@ freeLetInFunc = Check "freeLetInFunc" $ \case
       [remove (e `upTo` letIn), insertBefore body (x <> ": ")]
   _ -> pass
 
--- | `let a = 1; in rec { inherit a; }` could be `rec { a = 1; }`.
+-- | @let a = 1; in rec { inherit a; }@ could be @rec { a = 1; }@.
 letInInheritRecset :: Check
 letInInheritRecset = Check "letInInheritRecset" $ \case
   Let bindings body -> forEach (withOthers bindings) $ \(binding, others) -> do
@@ -194,7 +194,7 @@ letInInheritRecset = Check "letInInheritRecset" $ \case
       _ -> pass
   _ -> pass
 
--- | `{ x = x; }` is `{ inherit x; }`.
+-- | @{ x = x; }@ is @{ inherit x; }@.
 diyInherit :: Check
 diyInherit = Check "diyInherit" $ \e ->
   forEach (bindingsOf e) $ \binding -> do
@@ -204,7 +204,7 @@ diyInherit = Check "diyInherit" $ \e ->
       Set _ -> replace binding ("inherit " <> name <> ";") "This is what inherit is for"
       _ -> report binding ("This refers to itself, " <> code ("inherit " <> name <> ";") <> " would take it from outside")
 
--- | `x: { name = x; }` could be `name: { inherit name; }`.
+-- | @x: { name = x; }@ could be @name: { inherit name; }@.
 unfortunateArgName :: Check
 unfortunateArgName = Check "unfortunateArgName" $ \case
   Lambda arg body -> forEach (concatMap bindingsOf (universe body)) $ \binding -> do
@@ -214,7 +214,7 @@ unfortunateArgName = Check "unfortunateArgName" $ \case
     report binding ("Calling the argument " <> code name <> " would allow " <> code ("inherit " <> name <> ";"))
   _ -> pass
 
--- | `let a = 1; in let b = 2; in c` is `let a = 1; b = 2; in c`.
+-- | @let a = 1; in let b = 2; in c@ is @let a = 1; b = 2; in c@.
 sequentialLet :: Check
 sequentialLet = Check "sequentialLet" $ \case
   Let outer inner@(Let innerBindings _) -> do
