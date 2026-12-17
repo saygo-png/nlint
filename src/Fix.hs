@@ -1,5 +1,6 @@
--- | Applying the edits of ideas to the source.
-module Fix (fixText, FixResult (..), applyEdits) where
+-- | The pure part of fixing: the edits of ideas, applied to the source.
+-- "Lint" runs the rounds of fixes, as each parses its result.
+module Fix (attempts, applyEdits) where
 
 import Data.Char (isSpace)
 import Data.Text qualified as T
@@ -7,48 +8,15 @@ import Data.Text.Unsafe (dropWord8, lengthWord8, takeWord8)
 import Idea
 import Relude hiding (span)
 
--- | What fixing a file did.
-data FixResult = FixResult
-  { text :: Text
-  -- ^ The fixed text. Always parses.
-  , applied :: [Idea]
-  -- ^ The ideas that were fixed, in the order they were applied.
-  , remaining :: [Idea]
-  -- ^ The ideas in the fixed text.
-  , problem :: Maybe Text
-  -- ^ Why fixing stopped before every fixable idea was fixed.
-  }
-
--- | Fixes the text until no fixable idea is left, starting from the text's ideas.
--- Each round applies every fixable idea whose edits don't overlap, then lints again,
--- as a fix can make another fixable (removing the last inherit of a let leaves an empty let)
--- and ideas that overlapped get fixed against the new text.
-fixText :: (Text -> Either Text [Idea]) -> Text -> [Idea] -> FixResult
-fixText lintText = go (100 :: Int) []
+-- | The texts to try in a round of fixes, best first, with the ideas each one fixes:
+-- every fixable idea whose edits don't overlap another's, then each on its own,
+-- as one of them may make the file fail to parse. None when no idea can be fixed.
+attempts :: Text -> [Idea] -> [([Idea], Text)]
+attempts txt ideas
+  | null fixes = []
+  | otherwise = [(chosen, applyEdits txt (concatMap (.edits) chosen)) | chosen <- pickNonOverlapping fixes : map one fixes]
   where
-    go rounds applied txt ideas
-      | null fixes = done Nothing
-      -- Only fixes that keep making new work get here, which is a bug in a check.
-      | rounds <= 0 = done (Just "Gave up: fixes keep producing more fixes")
-      | otherwise = case firstThatParses (pickNonOverlapping fixes : map one fixes) of
-          Right (chosen, txt', ideas') -> go (rounds - 1) (applied <> chosen) txt' ideas'
-          Left err -> done (Just ("Fixing would make the file fail to parse: " <> err))
-      where
-        fixes = map (tidyIdea txt) (filter fixable ideas)
-        done = FixResult txt applied ideas
-
-        -- If the fixes together break the file, try them on their own: one may be at fault.
-        firstThatParses = \case
-          [] -> Left "no fix left to try"
-          chosen : rest ->
-            let txt' = applyIdeas txt chosen
-             in case lintText txt' of
-                  Right ideas' -> Right (chosen, txt', ideas')
-                  Left err -> if null rest then Left err else firstThatParses rest
-
--- | Applies the edits of the ideas, which must not overlap.
-applyIdeas :: Text -> [Idea] -> Text
-applyIdeas txt = applyEdits txt . concatMap (.edits)
+    fixes = map (tidyIdea txt) (filter fixable ideas)
 
 -- | Applies edits, which must not overlap.
 applyEdits :: Text -> [Edit] -> Text

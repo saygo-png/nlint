@@ -1,9 +1,9 @@
 -- | nlint's tests.
 module Main (main) where
 
+import Check (Check)
 import Data.Text qualified as T
 import Data.Text.Unsafe qualified as T
-import Fix
 import Idea
 import Lint
 import Relude
@@ -24,8 +24,8 @@ main = do
       [ testGroup "golden" (map golden cases)
       , testCase "nixvim checks are off by default" $ do
           input <- decodeUtf8 <$> readFileBS "tests/nixvim.nix"
-          ideas <- either (assertFailure . toString) pure (lintText (checksFor False) input)
-          assertBool "useRaw ran" (all ((/= "useRaw") . (.hint)) ideas)
+          linted <- lintOne (checksFor False) False "tests/nixvim.nix" input
+          assertBool "useRaw ran" (all ((/= "useRaw") . (.hint)) linted.ideas)
       , testProperty "position counts lines and characters" . forAll (toText <$> listOf (elements "a \t\nä")) $ \t ->
           let src = mkSource t
               expected before = Pos (1 + T.count "\n" before) (1 + T.length (T.takeWhileEnd (/= '\n') before))
@@ -38,12 +38,19 @@ golden :: FilePath -> TestTree
 golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden") $ do
   input <- decodeUtf8 <$> readFileBS path
   -- The nixvim checks run on the nixvim cases only, as they do with --nixvim.
-  let lintText' = lintText (checksFor ("nixvim" `isPrefixOf` takeBaseName path))
-  ideas <- either (assertFailure . toString) pure (lintText' input)
-  let fixed = fixText lintText' input ideas
+  let checks = checksFor ("nixvim" `isPrefixOf` takeBaseName path)
+  linted <- lintOne checks False path input
+  fixed <- lintOne checks True path input
   traverse_ (assertFailure . toString) fixed.problem
-  when (any fixable fixed.remaining) $ assertFailure "fixing left fixable ideas"
-  pure . encodeUtf8 $ T.unlines (map showIdea ideas) <> "--- fixed\n" <> fixed.text
+  when (any fixable fixed.ideas) $ assertFailure "fixing left fixable ideas"
+  pure . encodeUtf8 $ T.unlines (map showIdea linted.ideas) <> "--- fixed\n" <> fixed.text
+
+-- | Lints or fixes one file, which has to parse.
+lintOne :: [Check] -> Bool -> FilePath -> Text -> IO Linted
+lintOne checks fixing path input =
+  lintFiles checks fixing [(path, input)] >>= \case
+    [Right linted] -> pure linted
+    results -> assertFailure (toString (T.unlines (lefts results)))
 
 -- | An idea as a line of a golden file: where it is, the check,
 -- the code before and after, and whether it can be fixed.

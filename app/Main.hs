@@ -42,16 +42,17 @@ main = do
   opts <- execParser parserInfo
   when (opts.toStdout && (not opts.fix || length opts.files > 1)) $ die "--stdout needs --fix and exactly one file"
   inputs <- forM (toList opts.files) $ \path -> (path,) . decodeUtf8 <$> readFileBS path
-  results <- forM (zip inputs (lintFiles (checksFor opts.nixvim) opts.fix inputs)) $ \((path, input), result) ->
+  linted <- lintFiles (checksFor opts.nixvim) opts.fix inputs
+  results <- forM (zip inputs linted) $ \((path, input), result) ->
     case result of
       Left err -> Nothing <$ T.hPutStrLn stderr err
-      Right linted -> do
-        traverse_ (\note -> T.hPutStrLn stderr (toText path <> ": " <> note)) linted.notes
+      Right file -> do
+        traverse_ (\note -> T.hPutStrLn stderr (toText path <> ": " <> note)) (notes file)
         if
-          | opts.toStdout -> putText linted.text
-          | linted.text /= input -> writeFileBS path (encodeUtf8 linted.text)
+          | opts.toStdout -> putText file.text
+          | file.text /= input -> writeFileBS path (encodeUtf8 file.text)
           | otherwise -> pass
-        pure (Just (map (path,) linted.ideas))
+        pure (Just (map (path,) file.ideas))
   let ideas = concat (catMaybes results)
   unless opts.toStdout (putLBSLn (ideasJSON ideas))
   when (any isNothing results || not (null ideas)) exitFailure

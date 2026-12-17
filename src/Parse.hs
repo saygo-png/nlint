@@ -11,12 +11,13 @@ import Source
 import Syntax hiding (children)
 
 -- | The expression in the source, or its syntax errors as byte offsets and messages.
-parse :: Source -> Either [(Int, Text)] Expr
-parse src = do
-  t <- N.parse src.text
-  case exprs (Doc src t) (N.children t 0) of
-    [root] -> Right root
-    _ -> Left [(0, "Expected one expression")]
+-- Only calling nixon is IO; turning its tree into an 'Expr' is pure.
+parse :: Source -> IO (Either [(Int, Text)] Expr)
+parse src = (>>= fromTree) <$> N.parse src.text
+  where
+    fromTree t = case exprs (Doc src t) (N.children t 0) of
+      [root] -> Right root
+      _ -> Left [(0, "Expected one expression")]
 
 -- | The source with nixon's tree of it.
 data Doc = Doc Source N.Tree

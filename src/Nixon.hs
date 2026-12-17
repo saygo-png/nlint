@@ -10,13 +10,13 @@ module Nixon (
   isTrivia,
 ) where
 
+import Control.Exception (finally)
 import Data.Array.IO (IOUArray, freeze, newArray_, writeArray)
 import Data.Array.Unboxed (UArray, (!))
 import Data.Text.Foreign qualified as T
 import Foreign (Ptr, alloca, allocaBytes, castPtr, peek, peekByteOff)
 import Foreign.C (CSize (..))
 import Relude
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | A syntax tree, as arrays indexed by element: every node and token.
 -- The root is element 0. Offsets are UTF-8 bytes.
@@ -49,16 +49,14 @@ foreign import capi unsafe "nixon.h nixon_document_diagnostic" diagnostic :: Ptr
 
 -- | The tree of the source, or its syntax errors as byte offsets and messages.
 -- Nixon's other diagnostics, like undefined variables, aren't errors here.
-parse :: Text -> Either [(Int, Text)] Tree
-parse text = unsafePerformIO . T.withCStringLen text $ \(source, len) -> alloca $ \out -> do
+parse :: Text -> IO (Either [(Int, Text)] Tree)
+parse text = T.withCStringLen text $ \(source, len) -> alloca $ \out -> do
   status <- nixonParse (castPtr source) (fromIntegral len) out
   if status /= 0
     then pure (Left [(0, "nixon could not parse this, status " <> show status)])
     else do
       doc <- peek out
-      result <- read doc
-      nixonFree doc
-      pure result
+      read doc `finally` nixonFree doc
   where
     read doc = do
       errors <- filter isSyntaxError <$> diagnostics doc

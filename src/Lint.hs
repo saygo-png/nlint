@@ -1,7 +1,8 @@
 {-# LANGUAGE DeriveAnyClass #-}
 
--- | Linting and fixing files. Pure: reading and writing them is up to the caller.
-module Lint (lintText, lintFile, lintFiles, Linted (..), checksFor, ideasJSON) where
+-- | Linting and fixing files. Parsing them with nixon is the only IO here:
+-- linting a parsed file and working out its fixes are pure. Reading and writing files is up to the caller.
+module Lint (lintFiles, lintTree, Linted (..), notes, checksFor, ideasJSON) where
 
 import Check (Check, context, runChecks)
 import Checks
@@ -13,56 +14,87 @@ import Fix
 import Idea
 import Parse (parse)
 import Relude hiding (universe)
-import Source (mkSource, position)
-import Syntax (universe)
+import Source (Source, mkSource, position)
+import Syntax (Expr, universe)
 
 -- | The checks to run, with the nixvim ones or not.
 checksFor :: Bool -> [Check]
 checksFor nixvim = defaultChecks <> (if nixvim then nixvimChecks else [])
 
--- | Lints the text of a Nix file, or says why it doesn't parse, a line per error.
-lintText :: [Check] -> Text -> Either Text [Idea]
-lintText checks txt = do
-  let src = mkSource txt
-      located (offset, message) = let p = position src offset in show p.line <> ":" <> show p.column <> ": " <> message
-  ast <- first (T.intercalate "\n" . map located) (parse src)
-  let ideasAt = runChecks (context src ast) checks
-  pure
-    . sortOn (\i -> (i.begin, i.end))
+-- | The ideas of the checks about a parsed file, worked out in parallel over its nodes.
+lintTree :: [Check] -> Source -> Expr -> [Idea]
+lintTree checks src ast =
+  sortOn (\i -> (i.begin, i.end))
     -- A check can find the same thing from more than one node.
     . nubOrdOn (\i -> (i.hint, i.begin, i.end, i.to))
     . concat
     . withStrategy (parListChunk 64 rdeepseq)
-    $ map ideasAt (universe ast)
+    $ map (runChecks (context src ast) checks) (universe ast)
 
--- | A linted file.
+-- | Parses the text, or says why it doesn't, a line per error.
+parseText :: Text -> IO (Either Text (Source, Expr))
+parseText txt = bimap (T.intercalate "\n" . map located) (src,) <$> parse src
+  where
+    src = mkSource txt
+    located (offset, message) = let p = position src offset in show p.line <> ":" <> show p.column <> ": " <> message
+
+-- | A linted file, or one being fixed.
 data Linted = Linted
   { text :: Text
   -- ^ Its text, fixed if it was fixed.
   , ideas :: [Idea]
-  -- ^ The ideas left in it.
-  , notes :: [Text]
-  -- ^ What fixing did, and why it stopped early.
+  -- ^ The ideas in that text.
+  , fixed :: Int
+  -- ^ How many ideas were fixed.
+  , problem :: Maybe Text
+  -- ^ Why fixing stopped before every fixable idea was fixed.
   }
   deriving stock (Generic)
   deriving anyclass (NFData)
 
--- | Lints the file at the path, fixing it if asked, or says why it doesn't parse.
-lintFile :: [Check] -> Bool -> FilePath -> Text -> Either Text Linted
-lintFile checks fixing path input = do
-  ideas <- first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) (lintText checks input)
-  pure
-    $ if not fixing
-      then Linted input ideas []
-      else
-        -- Fixing lints again after each round of fixes.
-        let r = fixText (lintText checks) input ideas
-            n = length r.applied
-         in Linted r.text r.remaining (maybeToList r.problem <> ["fixed " <> show n <> (if n == 1 then " idea" else " ideas") | n > 0])
+-- | What fixing did, and why it stopped early.
+notes :: Linted -> [Text]
+notes l = maybeToList l.problem <> ["fixed " <> show l.fixed <> (if l.fixed == 1 then " idea" else " ideas") | l.fixed > 0]
 
--- | 'lintFile' for each file, in parallel.
-lintFiles :: [Check] -> Bool -> [(FilePath, Text)] -> [Either Text Linted]
-lintFiles checks fixing = withStrategy (parList rdeepseq) . map (uncurry (lintFile checks fixing))
+-- | Lints the files, fixing them if asked, or says why one doesn't parse.
+-- Parsing is the only IO. The files go through each step together, so linting them,
+-- which is pure, is done in parallel.
+lintFiles :: [Check] -> Bool -> [(FilePath, Text)] -> IO [Either Text Linted]
+lintFiles checks fixing files = do
+  parsed <- traverse (parseText . snd) files
+  let linted = inParallel [lintParsed text <$> p | ((_, text), p) <- zip files parsed]
+  done <- if fixing then fixRounds checks 100 linted else pure linted
+  pure [first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) l | ((path, _), l) <- zip files done]
+  where
+    lintParsed text (src, ast) = Linted text (lintTree checks src ast) 0 Nothing
+
+-- | Rounds of fixes for the files, until no fixable idea is left. Each applies every fix that
+-- doesn't overlap another, then lints again, as a fix can make another fixable (removing the
+-- last inherit of a let leaves an empty let) and fixes that overlapped get fixed against the new text.
+fixRounds :: [Check] -> Int -> [Either Text Linted] -> IO [Either Text Linted]
+fixRounds checks rounds files
+  | all (either (const True) finished) files = pure files
+  -- Only fixes that keep making new work get here, which is a bug in a check.
+  | rounds <= 0 = pure (map (fmap (\l -> if finished l then l else l{problem = Just "Gave up: fixes keep producing more fixes"})) files)
+  | otherwise = do
+      next <- traverse (traverse fixRound) files
+      fixRounds checks (rounds - 1) (inParallel (map (fmap relint) next))
+  where
+    finished l = isJust l.problem || not (any fixable l.ideas)
+    fixRound l = if finished l then pure (Left l) else firstThatParses l (attempts l.text l.ideas)
+    -- If the fixes together break the file, try them on their own: one may be at fault.
+    firstThatParses l = \case
+      [] -> pure (Left l)
+      (chosen, txt) : rest ->
+        parseText txt >>= \case
+          Right parsed -> pure (Right (l{text = txt, fixed = l.fixed + length chosen}, parsed))
+          Left err
+            | null rest -> pure (Left l{problem = Just ("Fixing would make the file fail to parse: " <> err)})
+            | otherwise -> firstThatParses l rest
+    relint = either id (\(l, (src, ast)) -> l{ideas = lintTree checks src ast})
+
+inParallel :: (NFData a) => [a] -> [a]
+inParallel = withStrategy (parList rdeepseq)
 
 -- | The ideas of the files as JSON, on one line.
 ideasJSON :: [(FilePath, Idea)] -> LByteString
