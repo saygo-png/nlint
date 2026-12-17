@@ -2,10 +2,10 @@
 module Main (main) where
 
 import Data.Text qualified as T
+import Data.Text.Unsafe qualified as T
 import Fix
 import Idea
 import Lint
-import Nix (SrcSpan (..))
 import Relude
 import Source
 import System.FilePath (replaceExtension, takeBaseName)
@@ -26,9 +26,10 @@ main = do
           input <- decodeUtf8 <$> readFileBS "tests/nixvim.nix"
           ideas <- either (assertFailure . toString) pure (lintText (checksFor False) input)
           assertBool "useRaw ran" (all ((/= "useRaw") . (.hint)) ideas)
-      , testProperty "offsetToPos and posToOffset agree" . forAll (toText <$> listOf (elements "a \t\n")) $ \t ->
+      , testProperty "position counts lines and characters" . forAll (toText <$> listOf (elements "a \t\nä")) $ \t ->
           let src = mkSource t
-           in conjoin [(offsetToPos src "" o >>= posToOffset src) === Just o | o <- [0 .. T.length t]]
+              expected before = Pos (1 + T.count "\n" before) (1 + T.length (T.takeWhileEnd (/= '\n') before))
+           in conjoin [position src (T.lengthWord8 (T.take n t)) === expected (T.take n t) | n <- [0 .. T.length t]]
       ]
 
 -- | tests/NAME.golden holds the ideas found in tests/NAME.nix and the file after fixing.
@@ -48,6 +49,6 @@ golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden"
 -- the code before and after, and whether it can be fixed.
 showIdea :: Idea -> Text
 showIdea i =
-  T.unwords [pos i.span.getSpanBegin <> "-" <> pos i.span.getSpanEnd, i.hint, show i.from, "->", maybe "none" show i.to, if fixable i then "(fix)" else "(no fix)"]
+  T.unwords [pos i.begin <> "-" <> pos i.end, i.hint, show i.from, "->", maybe "none" show i.to, if fixable i then "(fix)" else "(no fix)"]
   where
-    pos p = let (l, c) = lineColumn p in show l <> ":" <> show c
+    pos p = show p.line <> ":" <> show p.column

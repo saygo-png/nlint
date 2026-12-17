@@ -1,25 +1,31 @@
 {-# LANGUAGE DeriveAnyClass #-}
 
 -- | What checks find, and the edits that fix it.
-module Idea (Idea (..), Edit (..), fixable) where
+module Idea (Idea (..), Edit (..), Pos (..), fixable) where
 
-import Nix.Expr.Types.Annotated
-import Relude hiding (span)
+import Relude
 
--- | Replace the characters from 'begin' up to 'end' with 'replacement'.
--- Offsets are into the text the idea was found in.
+-- | Replace the bytes from @begin@ up to @end@ with @replacement@.
+-- Offsets are UTF-8 bytes into the text the idea was found in.
 data Edit = Edit {begin :: Int, end :: Int, replacement :: Text}
   deriving stock (Show, Generic)
+  deriving anyclass (NFData)
+
+-- | A line and column, counting from 1. A column is a character.
+data Pos = Pos {line :: Int, column :: Int}
+  deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (NFData)
 
 -- | Something a check found, with a suggestion and maybe a fix.
 data Idea = Idea
   { hint :: Text
   -- ^ The name of the check that found it, e.g. @\"negatedBool\"@.
-  , span :: SrcSpan
-  -- ^ Where it is.
+  , begin :: Pos
+  -- ^ Where it starts.
+  , end :: Pos
+  -- ^ Where it ends.
   , from :: Text
-  -- ^ The source code in 'span'.
+  -- ^ The source code from @begin@ to @end@.
   , to :: Maybe Text
   -- ^ What 'from' would be after the suggestion, if there is one.
   , why :: Text

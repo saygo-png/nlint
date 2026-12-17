@@ -7,7 +7,6 @@ import Data.List (unsnoc)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Nix (Binding (..), NExprLoc)
 import Relude hiding (universe)
 import Syntax
 
@@ -95,7 +94,7 @@ useRaw = Check "useRaw" $ \case
     replace b (key <> "." <> attr <> " = " <> new <> ";") "This gets filtered during Lua generation"
   _ -> pass
   where
-    filtered :: NExprLoc -> Maybe (Text, Text)
+    filtered :: Expr -> Maybe (Text, Text)
     filtered = \case
       List [] -> Just ("__empty", "{}")
       Set [] -> Just ("__empty", "{}")
@@ -294,13 +293,11 @@ redundantPatternBind = Check "redundantPatternBind" $ \case
 -- | The undocumented @let { body = x; }@ is @rec { body = x; }.body@.
 legacyLet :: Check
 legacyLet = Check "legacyLet" $ \case
-  -- hnix reads it as the rec set it means.
-  e@(Select set@(RecSet _) ["body"]) -> do
-    keyword <- tokenAt e "let"
+  e@(LegacyLet _) ->
     suggest
       e
       (code "let { }" <> " is undocumented, a " <> code "rec" <> " set does the same")
-      [keyword `becomes` "rec", insertAfter set ".body"]
+      [tokenAt e "let" `becomes` "rec", insertAfter e ".body"]
   _ -> pass
 
 -- | @{ a = x.a; }@ is @{ inherit (x) a; }@.
@@ -329,11 +326,7 @@ repeatedKeys = Check "repeatedKeys" $ \case
 -- | @github:a\/b@ is @\"github:a\/b\"@, see https://github.com/NixOS/rfcs/blob/master/rfcs/0045-deprecate-url-syntax.md.
 unquotedUri :: Check
 unquotedUri = Check "unquotedUri" $ \case
-  e@(Str uri) -> do
-    written <- sourceOf e
-    -- A string is written with its quotes.
-    guard (written == uri)
-    replace e ("\"" <> uri <> "\"") "URLs without quotes are deprecated"
+  e@(Uri uri) -> replace e ("\"" <> uri <> "\"") "URLs without quotes are deprecated"
   _ -> pass
 
 -- | @if x ? a then x.a else y@ is @x.a or y@.
@@ -350,25 +343,22 @@ uselessHasAttr = Check "uselessHasAttr" $ \case
 -- | @f (x)@, @a = (f x);@ and @let in (f x)@.
 uselessParens :: Check
 uselessParens = Check "uselessParens" $ \e -> do
-  let
-    -- @inherit (x) a;@ needs them.
-    scopes = [spanOf scope | Inherit (Just scope) _ _ <- bindingsOf e]
-    atoms = [x | x <- children e, isAtom x, spanOf x `notElem` scopes]
-    values = [value | NamedVar _ value _ <- bindingsOf e] <> [body | Let _ body <- [e]]
+  let atoms = filter isAtom (children e)
+      values = [value | NamedVar _ value _ <- bindingsOf e] <> [body | Let _ body <- [e]]
   forEach (atoms <> values) $ \x -> do
-    True <- hasParens x
+    guard (hasParens x)
     -- @(x.a) or b@ is @x.a@ applied to a function called @or@.
     Nothing <- optional (tokenAfter x "or")
     suggest x "These parentheses do nothing" [removeParens x]
 
 -- | The code of the node, in parentheses unless it's an atom.
-atomCode :: NExprLoc -> Lint Text
+atomCode :: Expr -> Lint Text
 atomCode x = do
   xCode <- sourceOf x
   pure (if isAtom x then xCode else "(" <> xCode <> ")")
 
 -- | The name of @builtins.name@, unless the file binds @builtins@ to something else.
-builtin :: NExprLoc -> Lint Text
+builtin :: Expr -> Lint Text
 builtin e = do
   Select (Sym "builtins") [name] <- pure e
   rebound <- isBound "builtins"
@@ -376,7 +366,7 @@ builtin e = do
   pure name
 
 -- | The two list or set literals as one, laid out like the first.
-mergeLiterals :: NExprLoc -> NExprLoc -> NExprLoc -> Text -> Lint ()
+mergeLiterals :: Expr -> Expr -> Expr -> Text -> Lint ()
 mergeLiterals e a b why = do
   left <- sourceOf a
   right <- sourceOf b

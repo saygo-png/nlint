@@ -4,8 +4,9 @@ module Main (main) where
 
 import Check (Check (..))
 import Lint
-import Nix (parseNixTextLoc)
+import Parse (parse)
 import Relude hiding (universe)
+import Source (mkSource)
 import Syntax (universe)
 import Test.Tasty (localOption)
 import Test.Tasty.Bench
@@ -23,7 +24,7 @@ main = do
   -- Wall-clock time, as CPU time adds up the time of every core.
   defaultMain
     . map (localOption WallTime)
-    $ [ bgroup "parse" (each (\_ -> either (const 0) (length . universe) . parseNixTextLoc))
+    $ [ bgroup "parse" (each (\_ -> either (const 0) (length . universe) . parse . mkSource))
       , bgroup "lint" (each (\_ -> lintText checks))
       , bgroup "lint without checks" (each (\_ -> lintText []))
       , bgroup "fix" (each (lintFile checks True))

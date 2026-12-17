@@ -21,4 +21,11 @@
   emptyUpdated = x: { } // x;
   # The parentheses stay, without them `||` would take the `==` apart.
   keepsParens = a: b: a == { } // (a || b);
+  # The comment stays, and no line is left blank.
+  commentedConcat =
+    f: x:
+    [ ]
+    # what follows
+    ++ f x
+    ++ f x;
 }

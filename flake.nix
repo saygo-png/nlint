@@ -21,6 +21,11 @@
       url = "path:./nix/systems.nix";
       flake = false;
     };
+    # The parser, a Rust library with a C API.
+    nixon = {
+      url = "github:manic-systems/nixon";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs = {
@@ -29,14 +34,19 @@
     niceHaskell,
     treefmt-nix,
     git-hooks,
+    nixon,
     self,
     ...
   }: let
     pkgsFor = nixpkgs.lib.genAttrs (import systems) (system: import nixpkgs {inherit system;});
     eachSystem = f: nixpkgs.lib.genAttrs (import systems) (system: f system pkgsFor.${system});
+    nixonFor = pkgs: pkgs.callPackage "${nixon}/nix/package.nix" {};
   in {
     lib.packagesFor = pkgs: let
-      nlint = pkgs.callPackage ./nix/package.nix {niceHaskell = niceHaskell.lib.forPkgs pkgs;};
+      nlint = pkgs.callPackage ./nix/package.nix {
+        niceHaskell = niceHaskell.lib.forPkgs pkgs;
+        nixon = nixonFor pkgs;
+      };
     in {
       inherit nlint;
       default = nlint;
@@ -47,6 +57,7 @@
     checks = eachSystem (system: pkgs: {
       nlint = pkgs.callPackage ./nix/package.nix {
         niceHaskell = niceHaskell.lib.forPkgs pkgs;
+        nixon = nixonFor pkgs;
         # Builds the benchmarks too, which also puts their dependencies in the dev shell.
         doCheck = true;
         doBenchmark = true;

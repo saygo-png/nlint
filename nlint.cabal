@@ -50,18 +50,21 @@ library
     Fix
     Idea
     Lint
+    Nixon
+    Parse
     Source
     Syntax
 
+  -- Nixon's C library, the parser.
+  extra-libraries: nixon_ffi
   build-depends:
     aeson,
     aeson-pretty,
     base >=4.7 && <5,
+    bytestring,
     containers,
-    data-fix,
-    hnix ==0.17.*,
-    megaparsec,
     parallel,
+    text >=2.0,
     vector,
 
 executable nlint
@@ -89,7 +92,6 @@ benchmark nlint-bench
     "-with-rtsopts=-N -A8m"
 
   build-depends:
-    hnix,
     nlint,
     tasty,
     tasty-bench,
@@ -101,9 +103,9 @@ test-suite nlint-test
   hs-source-dirs: tests
   build-depends:
     filepath,
-    hnix,
     nlint,
     tasty,
     tasty-golden,
     tasty-hunit,
     tasty-quickcheck,
+    text,

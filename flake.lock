@@ -47,6 +47,26 @@
         "type": "github"
       }
     },
+    "nixon": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797139380,
+        "narHash": "sha256-OFpTM+UDZk+KknJjclAxKpispGS1/K6wVgTQbrKdRV8=",
+        "owner": "manic-systems",
+        "repo": "nixon",
+        "rev": "fc4fa2cf65075fe0f113869c9f9f764228d64f02",
+        "type": "github"
+      },
+      "original": {
+        "owner": "manic-systems",
+        "repo": "nixon",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797314405,
@@ -83,6 +103,7 @@
       "inputs": {
         "git-hooks": "git-hooks",
         "niceHaskell": "niceHaskell",
+        "nixon": "nixon",
         "nixpkgs": "nixpkgs",
         "systems": "systems",
         "treefmt-nix": "treefmt-nix"

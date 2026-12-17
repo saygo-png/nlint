@@ -12,24 +12,26 @@ import Data.Containers.ListUtils (nubOrdOn)
 import Data.Text qualified as T
 import Fix
 import Idea
-import Nix (SrcSpan (..), parseNixTextLoc)
-import Relude hiding (span, universe)
-import Source (lineColumn)
+import Parse (parse)
+import Relude hiding (universe)
+import Source (mkSource, position)
 import Syntax (universe)
 
 -- | The checks to run, with the nixvim ones or not.
 checksFor :: Bool -> [Check]
 checksFor nixvim = defaultChecks <> (if nixvim then nixvimChecks else [])
 
--- | Lints the text of a Nix file, or says why it doesn't parse.
+-- | Lints the text of a Nix file, or says why it doesn't parse, a line per error.
 lintText :: [Check] -> Text -> Either Text [Idea]
 lintText checks txt = do
-  ast <- first show (parseNixTextLoc txt)
-  let ideasAt = runChecks (context txt ast) checks
+  let src = mkSource txt
+      located (offset, message) = let p = position src offset in show p.line <> ":" <> show p.column <> ": " <> message
+  ast <- first (T.intercalate "\n" . map located) (parse src)
+  let ideasAt = runChecks (context src ast) checks
   pure
-    . sortOn (.span)
+    . sortOn (\i -> (i.begin, i.end))
     -- A check can find the same thing from more than one node.
-    . nubOrdOn (\i -> (i.hint, i.span, i.to))
+    . nubOrdOn (\i -> (i.hint, i.begin, i.end, i.to))
     . concat
     . withStrategy (parListChunk 64 rdeepseq)
     $ map ideasAt (universe ast)
@@ -49,7 +51,7 @@ data Linted = Linted
 -- | Lints the file at the path, fixing it if asked, or says why it doesn't parse.
 lintFile :: [Check] -> Bool -> FilePath -> Text -> Either Text Linted
 lintFile checks fixing path input = do
-  ideas <- first (T.replace "<string>" (toText path)) (lintText checks input)
+  ideas <- first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) (lintText checks input)
   pure
     $ if not fixing
       then Linted input ideas []
@@ -74,15 +76,12 @@ ideaJSON file i =
     [ "file" .= file
     , "severity" .= ("Hint" :: Text)
     , "hint" .= i.hint
-    , "startLine" .= fst begin
-    , "startColumn" .= snd begin
-    , "endLine" .= fst end
-    , "endColumn" .= snd end
+    , "startLine" .= i.begin.line
+    , "startColumn" .= i.begin.column
+    , "endLine" .= i.end.line
+    , "endColumn" .= i.end.column
     , "from" .= i.from
     , "to" .= i.to
     , "why" .= i.why
     , "fixable" .= fixable i
     ]
-  where
-    begin = lineColumn i.span.getSpanBegin
-    end = lineColumn i.span.getSpanEnd

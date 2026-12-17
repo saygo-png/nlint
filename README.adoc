@@ -6,10 +6,15 @@ My attempt at understanding linters.
 Studying and copy pasting code from nix-linter and hlint.
 Licenses for both of those are included in the licenses directory.
 Many checks are ideas from statix.
+Nix is parsed with nixon, a Rust parser, through its C library.
 
 - https://github.com/Synthetica9/nix-linter
 - https://github.com/ndmitchell/hlint
 - https://github.com/oppiliappan/statix
+- https://github.com/manic-systems/nixon
+
+The flake builds nixon and puts it in the dev shell.
+To build without Nix, install nixon's `libnixon_ffi` and `nixon.h` where the C compiler finds them.
 
 == Usage
 
@@ -22,6 +27,7 @@ nlint --nixvim FILE...       # also run the checks for nixvim configurations
 ----
 
 Exits with 1 when an idea is left or a file fails to parse.
+Lines and columns count from 1, and a column is a character.
 
 == Checks
 
@@ -84,7 +90,7 @@ A round whose result doesn't parse is not applied.
 == Writing checks
 
 A check looks at every node of the file and suggests changes.
-Match nodes with the patterns from `src/Syntax.hs`, which hide hnix's location wrappers,
+Match nodes with the patterns from `src/Syntax.hs`,
 and suggest with the actions from `src/Check.hs`.
 The source text, the fix and the name go into the idea by themselves.
 
@@ -118,7 +124,7 @@ A failed match or `guard` just means no idea, also inside `forEach`, where it sk
 The text it found, what it would become and the check's name go into the idea by themselves.
 Replacing a node keeps its parentheses.
 
-Patterns: `Sym`, `Bool`, `Null`, `Str`, `List`, `Set`, `RecSet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Equal`, `NotEqual`, `HasAttr`, `If`, `Lambda`, `SetLambda`.
+Patterns: `Sym`, `Bool`, `Null`, `Str`, `Uri`, `List`, `Set`, `RecSet`, `LegacyLet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Equal`, `NotEqual`, `HasAttr`, `If`, `Lambda`, `SetLambda`.
 For scopes: `uses`, `freeVars`, `bindingNames`, `usedByBindings`, `plainInherits`, `bindingsOf`, `children`, `universe`.
 `isAtom` says whether a node never needs parentheses.
 Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
@@ -130,8 +136,8 @@ Cases whose name starts with `nixvim` run with the nixvim checks.
 `cabal bench` times parsing, linting and fixing files from nixpkgs (`bench/data`),
 lots of files at once, and each check on its own.
 `cabal bench --benchmark-options='+RTS -N1'` runs them on one core.
-Files are linted in parallel, and so are the nodes of a file, but parsing a file is not:
-on a big file it is most of the time.
+Files are linted in parallel, and so are the nodes of a file.
+Linting the 10,000 lines of `all-packages.nix` takes about 80 ms on one core, a third of it parsing.
 
 == Tests
 

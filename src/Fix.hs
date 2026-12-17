@@ -3,6 +3,7 @@ module Fix (fixText, FixResult (..), applyEdits) where
 
 import Data.Char (isSpace)
 import Data.Text qualified as T
+import Data.Text.Unsafe (dropWord8, lengthWord8, takeWord8)
 import Idea
 import Relude hiding (span)
 
@@ -53,9 +54,9 @@ applyIdeas txt = applyEdits txt . concatMap (.edits)
 applyEdits :: Text -> [Edit] -> Text
 applyEdits txt = T.concat . go 0 . sortOn (.begin)
   where
-    go pos [] = [T.drop pos txt]
+    go pos [] = [dropWord8 pos txt]
     go pos (e : es) = slice pos e.begin : e.replacement : go e.end es
-    slice a b = T.take (b - a) (T.drop a txt)
+    slice a b = takeWord8 (b - a) (dropWord8 a txt)
 
 -- | Greedily keeps fixable ideas whose edits don't overlap the ones kept before.
 -- Earlier ideas win, outer ones before inner ones that start at the same place.
@@ -70,23 +71,28 @@ pickNonOverlapping = reverse . snd . foldl' step ([], []) . sortOn key
 
 -- | Tidies the deletions of the idea, see 'tidyDeletion'.
 tidyIdea :: Text -> Idea -> Idea
-tidyIdea txt i = i{edits = map (tidyDeletion txt) i.edits}
+tidyIdea txt i = if overlapping tidied then i else i{edits = tidied}
+  where
+    tidied = map (tidyDeletion txt) i.edits
+    -- Deleting two things a space apart would take the space twice.
+    overlapping edits = let sorted = sortOn (.begin) edits in or (zipWith (\a b -> a.end > b.begin) sorted (drop 1 sorted))
 
 -- | Deleting something should not leave a blank line or a double space behind.
 tidyDeletion :: Text -> Edit -> Edit
 tidyDeletion txt e
   | not (T.null e.replacement) = e
-  | ownLine = e{begin = lineStart, end = min (T.length txt) (lineEnd + 1)}
-  | T.all isHorizontal rest = e{begin = e.begin - T.length (T.takeWhileEnd isHorizontal before), end = lineEnd}
-  | precededBySpace = e{end = e.end + T.length (T.takeWhile isHorizontal after)}
+  | ownLine = Edit lineStart (min (lengthWord8 txt) (lineEnd + 1)) e.replacement
+  | T.all isHorizontal rest = Edit (e.begin - lengthWord8 (T.takeWhileEnd isHorizontal before)) lineEnd e.replacement
+  | precededBySpace = Edit e.begin (e.end + lengthWord8 (T.takeWhile isHorizontal after)) e.replacement
   | otherwise = e
   where
-    before = T.take e.begin txt
-    after = T.drop e.end txt
+    -- Offsets are bytes.
+    before = takeWord8 e.begin txt
+    after = dropWord8 e.end txt
     indent = T.takeWhileEnd isHorizontal before
-    lineStart = e.begin - T.length indent
+    lineStart = e.begin - lengthWord8 indent
     rest = T.takeWhile (/= '\n') after
-    lineEnd = e.end + T.length rest
+    lineEnd = e.end + lengthWord8 rest
     ownLine = (T.null (T.dropWhileEnd isHorizontal before) || T.isSuffixOf "\n" (T.dropWhileEnd isHorizontal before)) && T.all isSpace rest
     precededBySpace = T.null before || maybe False (isSpace . snd) (T.unsnoc before)
     isHorizontal c = c == ' ' || c == '\t'

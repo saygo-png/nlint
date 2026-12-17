@@ -53,9 +53,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Fix (applyEdits)
 import Idea
-import Nix (Binding (..), NExprLoc, NSourcePos (..), SrcSpan (..))
-import Nix.Utils (Path)
-import Relude hiding (span)
+import Relude
 import Source
 import Syntax
 
@@ -63,7 +61,7 @@ import Syntax
 data Check = Check
   { name :: Text
   -- ^ What its ideas give as their hint, e.g. @\"negatedBool\"@.
-  , visit :: NExprLoc -> Lint ()
+  , visit :: Expr -> Lint ()
   -- ^ Runs on every node of the file.
   }
 
@@ -88,16 +86,14 @@ data Context = Context
   { source :: Source
   , bound :: Set Text
   -- ^ Every name bound anywhere in the file, see 'boundNames'.
-  , file :: Path
-  -- ^ The file's name, for the positions of ideas.
   }
 
--- | What checks know about the file, from its text and syntax tree.
-context :: Text -> NExprLoc -> Context
-context text ast = Context{source = mkSource text, bound = boundNames ast, file = (spanOf ast).getSpanBegin.getSourceName}
+-- | What checks know about the file, from its source and syntax tree.
+context :: Source -> Expr -> Context
+context source ast = Context{source, bound = boundNames ast}
 
 -- | The ideas of the checks about one node.
-runChecks :: Context -> [Check] -> NExprLoc -> [Idea]
+runChecks :: Context -> [Check] -> Expr -> [Idea]
 runChecks ctx checks e = concatMap run checks
   where
     run c =
@@ -131,7 +127,7 @@ delete target why = suggest target why [remove target]
 
 -- | Suggests writing the outer node as the inner one, as it's written.
 -- Comments in the rest of the outer node stay, so that should only be keywords and brackets.
-unwrap :: NExprLoc -> NExprLoc -> Text -> Lint ()
+unwrap :: Expr -> Expr -> Text -> Lint ()
 unwrap outer inner why = suggest outer why [removeKeepingComments (outer `upTo` inner), removeKeepingComments (afterEnd inner outer)]
   where
     afterEnd a b = Range <$> ((.end) <$> extent a) <*> ((.end) <$> range b)
@@ -158,11 +154,11 @@ emit target why edits = do
       -- From and to cover what the edits touch, even past the target.
       r = foldl' (\acc e -> Range (min acc.begin e.begin) (max acc.end e.end)) target (fold edits)
       local' e = Edit (e.begin - r.begin) (e.end - r.begin) e.replacement
-  span <- SrcSpan <$> position r.begin <*> position r.end
   let idea =
         Idea
           { hint = env.check
-          , span
+          , begin = position src r.begin
+          , end = position src r.end
           , from = slice src r.begin r.end
           , to = applyEdits (slice src r.begin r.end) . map local' <$> edits
           , why
@@ -201,19 +197,21 @@ insertAfter target text = Change $ do
   pure [Edit r.end r.end text]
 
 -- | Removes the parentheses around the node, with a space where the tokens
--- either side would run together. Fails if there's a comment in them.
-removeParens :: NExprLoc -> Change
+-- either side would run together. Comments in them stay.
+removeParens :: Expr -> Change
 removeParens e = Change $ do
-  inner <- range e
-  outer <- extent e
+  guard (hasParens e)
   src <- askSource
-  let only c t = T.all (\x -> isSpace x || x == c) t
+  let inner = e.range
+      outer = e.extent
       before = if outer.begin == 0 then "" else slice src (outer.begin - 1) outer.begin
       after = slice src outer.end (outer.end + 1)
       -- Like @f(x)@, which would become @fx@.
       gap separators t = if T.null t || T.any (\c -> isSpace c || c `elem` separators) t then "" else " "
-  guard (inner /= outer && only '(' (slice src outer.begin inner.begin) && only ')' (slice src inner.end outer.end))
-  pure [Edit outer.begin inner.begin (gap ("([{=:;!," :: String) before), Edit inner.end outer.end (gap (")]};,." :: String) after)]
+      side r separators neighbour
+        | T.all (\c -> isSpace c || c `elem` ("()" :: String)) (slice src r.begin r.end) = [Edit r.begin r.end (gap separators neighbour)]
+        | otherwise = [Edit c.begin c.end "" | c <- codeRuns src r]
+  pure (side (Range outer.begin inner.begin) ("([{=:;!," :: String) before <> side (Range inner.end outer.end) ")]};,." after)
 
 -- | Removes the code in the target but not the comments.
 removeKeepingComments :: (Located a) => a -> Change
@@ -222,10 +220,15 @@ removeKeepingComments target = Change $ do
   src <- askSource
   let code = codeRuns src r
       gaps = zip (r.begin : map (.end) code) (map (.begin) code <> [r.end])
+      -- Code with only whitespace between it goes together, like @[ ]@, so tidying removes its line.
+      merge = \case
+        a : b : rest | T.all isSpace (slice src a.end b.begin) -> merge (Range a.begin b.end : rest)
+        a : rest -> a : merge rest
+        [] -> []
   pure
     $ if T.all isSpace (T.concat [slice src a b | (a, b) <- gaps])
       then [Edit r.begin r.end ""]
-      else [Edit c.begin c.end "" | c <- code]
+      else [Edit c.begin c.end "" | c <- merge code]
 
 -- | The stretches of code between the whitespace and comments.
 codeRuns :: Source -> Range -> [Range]
@@ -233,12 +236,9 @@ codeRuns src r = go (skipTrivia src r.begin)
   where
     go i
       | i >= r.end = []
-      | otherwise = let j = min r.end (i + max 1 (codeLength (from src i))) in Range i j : go (skipTrivia src j)
-    codeLength :: String -> Int
-    codeLength = \case
-      '/' : '*' : _ -> 0
-      c : rest | not (isSpace c || c == '#') -> 1 + codeLength rest
-      _ -> 0
+      | otherwise = let j = min r.end (i + max 1 (codeLength (slice src i r.end))) in Range i j : go (skipTrivia src j)
+    -- Up to whitespace or a comment.
+    codeLength = byteLength . fst . T.breakOn "/*" . T.takeWhile (\c -> not (isSpace c || c == '#'))
 
 -- * Places
 
@@ -257,28 +257,9 @@ instance Located Range where
   range = pure
 
 -- | Replacing a node keeps its parentheses.
-instance Located NExprLoc where
-  extent = written
-  range e = do
-    src <- askSource
-    r <- written e
-    let parens r' = charAt src r'.begin == Just '(' && charAt src (r'.end - 1) == Just ')'
-    if not (parens r)
-      then pure r
-      else do
-        -- @(a) + (b)@ starts and ends with parentheses too, but its first child starts with one.
-        childStarts <- traverse (fmap (.begin) . written) (children e)
-        let inside r'
-              | parens r' && r'.begin `notElem` childStarts = inside (trim src (Range (r'.begin + 1) (r'.end - 1)))
-              | otherwise = r'
-        pure (inside r)
-
--- | The node as written, with its parentheses. hnix includes them in the node,
--- and the whitespace at the end of the file in the top node.
-written :: NExprLoc -> Lint Range
-written e = do
-  src <- askSource
-  trim src <$> spanRange (spanOf e)
+instance Located Expr where
+  range e = pure e.range
+  extent e = pure e.extent
 
 -- | A place that has to be looked for, like 'tokenAt'.
 instance (Located a) => Located (Lint a) where
@@ -286,18 +267,8 @@ instance (Located a) => Located (Lint a) where
   extent = (>>= extent)
 
 -- | The whole binding, @;@ included.
-instance Located (Binding NExprLoc) where
-  range = \case
-    NamedVar _ value keyBegin -> do
-      begin <- offset keyBegin
-      semicolon <- tokenAfter value ";"
-      pure (Range begin semicolon.end)
-    -- hnix only gives where the `inherit` keyword ends.
-    Inherit scope _ keywordEnd -> do
-      afterKeyword <- offset keywordEnd
-      inherit <- tokenAt (Range (afterKeyword - T.length "inherit") afterKeyword) "inherit"
-      semicolon <- tokenAfter (maybe (range inherit) extent scope) ";"
-      pure (Range inherit.begin semicolon.end)
+instance Located Binding where
+  range = pure . bindingRange
 
 -- | The token the target starts with, which has to be the text.
 tokenAt :: (Located a) => a -> Text -> Lint Range
@@ -316,7 +287,7 @@ tokenAfter target token = do
 token' :: Int -> Text -> Lint Range
 token' begin token = do
   src <- askSource
-  let r = Range begin (begin + T.length token)
+  let r = Range begin (begin + byteLength token)
   guard (slice src r.begin r.end == token)
   pure r
 
@@ -329,31 +300,23 @@ upTo :: (Located a, Located b) => a -> b -> Lint Range
 upTo a b = Range <$> ((.begin) <$> range a) <*> ((.begin) <$> extent b)
 
 -- | The formal of a lambda like @{ a, b ? 1 }: body@, with its default and a comma, for removing it.
-formal :: NExprLoc -> Text -> Lint Range
+formal :: Expr -> Text -> Lint Range
 formal lambda name = do
-  (formals, pat) <- setPatternOf lambda
-  Just (_, r) <- pure (find ((== name) . fst) (zip formals pat.removals))
-  pure r
+  NAbs (ParamSet ps) _ <- pure lambda.node
+  Just f <- pure (find ((== name) . (.name)) ps.formals)
+  pure f.removal
 
 -- | The @args\@@ or @\@args@ of a lambda like @args\@{ a }: body@.
-argsPattern :: NExprLoc -> Lint Range
+argsPattern :: Expr -> Lint Range
 argsPattern lambda = do
-  (_, pat) <- setPatternOf lambda
-  Just r <- pure pat.args
+  NAbs (ParamSet SetParams{args = Just (_, r)}) _ <- pure lambda.node
   pure r
 
 -- | The parameters of a lambda like @args\@{ a, ... }: body@, without the @:@.
-parameters :: NExprLoc -> Lint Range
-parameters lambda = (.whole) . snd <$> setPatternOf lambda
-
-setPatternOf :: NExprLoc -> Lint ([Text], SetPattern)
-setPatternOf lambda = do
-  SetLambda formals _ _ _ <- pure lambda
-  start <- (.begin) <$> range lambda
-  defaultEnds <- traverse (traverse (fmap (.end) . range) . snd) formals
-  src <- askSource
-  Just pat <- pure (setPattern src start (zip (map fst formals) defaultEnds))
-  pure (map fst formals, pat)
+parameters :: Expr -> Lint Range
+parameters lambda = do
+  NAbs (ParamSet ps) _ <- pure lambda.node
+  pure ps.whole
 
 -- * The file
 
@@ -362,12 +325,8 @@ isBound :: Text -> Lint Bool
 isBound name = Lint (asks (Set.member name . (.context.bound)))
 
 -- | Whether the node is written in parentheses.
-hasParens :: NExprLoc -> Lint Bool
-hasParens e = do
-  src <- askSource
-  begin <- offset (spanOf e).getSpanBegin
-  -- Most nodes don't start with one, which is quick to see.
-  if charAt src begin /= Just '(' then pure False else (/=) <$> range e <*> extent e
+hasParens :: Expr -> Bool
+hasParens e = e.range /= e.extent
 
 -- | The code of the target. For a node with its parentheses, use @sourceOf (extent e)@.
 sourceOf :: (Located a) => a -> Lint Text
@@ -379,22 +338,3 @@ sourceOf target = do
 -- | The text of the file.
 askSource :: Lint Source
 askSource = Lint (asks (.context.source))
-
--- | The offset of a position. Fails if it isn't in the file.
-offset :: NSourcePos -> Lint Int
-offset pos = do
-  src <- askSource
-  Just o <- pure (posToOffset src pos)
-  pure o
-
--- | The position of an offset. Fails if it isn't in the file.
-position :: Int -> Lint NSourcePos
-position o = do
-  src <- askSource
-  name <- Lint (asks (.context.file))
-  Just pos <- pure (offsetToPos src name o)
-  pure pos
-
--- | The offsets a span starts and ends at.
-spanRange :: SrcSpan -> Lint Range
-spanRange span = Range <$> offset span.getSpanBegin <*> offset span.getSpanEnd

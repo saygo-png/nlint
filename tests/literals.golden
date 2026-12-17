@@ -10,6 +10,7 @@
 20:20-20:28 updateEmptySet "x // { }" -> "x" (fix)
 21:21-21:29 updateEmptySet "{ } // x" -> "x" (fix)
 23:28-23:43 updateEmptySet "{ } // (a || b)" -> "(a || b)" (fix)
+27:5-30:11 emptyListConcat "[ ]\n    # what follows\n    ++ f x\n    ++ f x" -> "\n    # what follows\n     f x\n    ++ f x" (fix)
 --- fixed
 {
   lists = [ 1 2 3 ];
@@ -33,4 +34,10 @@
   emptyUpdated = x: x;
   # The parentheses stay, without them `||` would take the `==` apart.
   keepsParens = a: b: a == (a || b);
+  # The comment stays, and no line is left blank.
+  commentedConcat =
+    f: x:
+    # what follows
+    f x
+    ++ f x;
 }
