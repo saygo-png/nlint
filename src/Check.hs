@@ -56,30 +56,40 @@ import Relude hiding (span)
 import Source
 import Syntax
 
+-- | A named check.
 data Check = Check
   { name :: Text
+  -- ^ What its ideas give as their hint, e.g. @\"negatedBool\"@.
   , visit :: NExprLoc -> Lint ()
   -- ^ Runs on every node of the file.
   }
 
 type role Lint nominal
 
+-- | What checks run in. It reads the file and collects ideas,
+-- and failing, with a failed match or 'guard', means no idea.
 newtype Lint a = Lint (ReaderT Env (MaybeT (State [Idea])) a)
   deriving newtype (Functor, Applicative, Monad, Alternative, MonadFail)
 
+-- | What a check runs with.
 data Env = Env
   { context :: Context
   , check :: Text
+  -- ^ The name of the check.
   , fixing :: Bool
+  -- ^ Whether its ideas get their fixes, see 'fixOnlyIf'.
   }
 
 -- | What checks know about the whole file.
 data Context = Context
   { source :: Source
   , bound :: Set Text
+  -- ^ Every name bound anywhere in the file, see 'boundNames'.
   , file :: Path
+  -- ^ The file's name, for the positions of ideas.
   }
 
+-- | What checks know about the file, from its text and syntax tree.
 context :: Text -> NExprLoc -> Context
 context text ast = Context{source = mkSource text, bound = boundNames ast, file = (spanOf ast).getSpanBegin.getSourceName}
 
@@ -91,6 +101,7 @@ runChecks ctx checks e = concatMap run checks
       let Lint m = attempt (c.visit e)
        in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, fixing = True})) [])
 
+-- | Runs the action, and carries on if it fails.
 attempt :: Lint () -> Lint ()
 attempt m = m <|> pass
 
@@ -136,6 +147,7 @@ fixOnlyIf ok (Lint m) = Lint (local (\env -> env{fixing = env.fixing && ok}) m)
 withoutFix :: Lint a -> Lint a
 withoutFix = fixOnlyIf False
 
+-- | Adds an idea about the range, with its edits if it has any.
 emit :: Range -> Text -> Maybe [Edit] -> Lint ()
 emit target why edits = do
   env <- Lint ask
@@ -164,14 +176,17 @@ emit target why edits = do
 -- | Part of a fix. It may fail when the source isn't as expected, and then there's no fix.
 newtype Change = Change (Lint [Edit])
 
+-- | Writes the target as the text.
 becomes :: (Located a) => a -> Text -> Change
 becomes target new = Change $ do
   r <- range target
   pure [Edit r.begin r.end new]
 
+-- | Removes the target.
 remove :: (Located a) => a -> Change
 remove target = target `becomes` ""
 
+-- | Puts the text before the target, outside its parentheses.
 insertBefore :: (Located a) => a -> Text -> Change
 insertBefore target text = Change $ do
   r <- extent target
@@ -212,6 +227,7 @@ class Located a where
   extent :: a -> Lint Range
   extent = range
 
+-- | A range is where it says.
 instance Located Range where
   range = pure
 
@@ -238,6 +254,7 @@ written e = do
   src <- askSource
   trimmed src <$> spanRange (spanOf e)
 
+-- | The range without the whitespace at its start and end.
 trimmed :: Source -> Range -> Range
 trimmed src r =
   let text = slice src r.begin r.end
@@ -276,6 +293,7 @@ tokenAfter target token = do
   src <- askSource
   token' (skipTrivia src r.end) token
 
+-- | The token at the offset, which has to be the text.
 token' :: Int -> Text -> Lint Range
 token' begin token = do
   src <- askSource
@@ -324,21 +342,25 @@ setPatternOf lambda = do
 isBound :: Text -> Lint Bool
 isBound name = Lint (asks (Set.member name . (.context.bound)))
 
+-- | The code of the target.
 sourceOf :: (Located a) => a -> Lint Text
 sourceOf target = do
   r <- range target
   src <- askSource
   pure (slice src r.begin r.end)
 
+-- | The text of the file.
 askSource :: Lint Source
 askSource = Lint (asks (.context.source))
 
+-- | The offset of a position. Fails if it isn't in the file.
 offset :: NSourcePos -> Lint Int
 offset pos = do
   src <- askSource
   Just o <- pure (posToOffset src pos)
   pure o
 
+-- | The position of an offset. Fails if it isn't in the file.
 position :: Int -> Lint NSourcePos
 position o = do
   src <- askSource
@@ -346,5 +368,6 @@ position o = do
   Just pos <- pure (offsetToPos src name o)
   pure pos
 
+-- | The offsets a span starts and ends at.
 spanRange :: SrcSpan -> Lint Range
 spanRange span = Range <$> offset span.getSpanBegin <*> offset span.getSpanEnd

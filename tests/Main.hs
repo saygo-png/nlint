@@ -1,3 +1,4 @@
+-- | nlint's tests.
 module Main (main) where
 
 import Data.Text qualified as T
@@ -13,6 +14,7 @@ import Test.Tasty.Golden (findByExtension, goldenVsString)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 import Test.Tasty.QuickCheck (conjoin, elements, forAll, listOf, testProperty, (===))
 
+-- | The golden tests for each tests/*.nix, and a few others.
 main :: IO ()
 main = do
   cases <- sort <$> findByExtension [".nix"] "tests"
@@ -42,6 +44,8 @@ golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden"
   when (any fixable fixed.remaining) $ assertFailure "fixing left fixable ideas"
   pure . encodeUtf8 $ T.unlines (map showIdea ideas) <> "--- fixed\n" <> fixed.text
 
+-- | An idea as a line of a golden file: where it is, the check,
+-- the code before and after, and whether it can be fixed.
 showIdea :: Idea -> Text
 showIdea i =
   T.unwords [pos i.span.getSpanBegin <> "-" <> pos i.span.getSpanEnd, i.hint, show i.from, "->", maybe "none" show i.to, if fixable i then "(fix)" else "(no fix)"]

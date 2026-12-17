@@ -1,3 +1,4 @@
+-- | Running the checks on files.
 module Lint (lint, lintText, checksFor, Options (..)) where
 
 import Check (Check, context, runChecks)
@@ -16,11 +17,16 @@ import Relude hiding (span, universe)
 import Source (lineColumn)
 import Syntax (universe)
 
+-- | What to do, from the command line.
 data Options = Options
   { fix :: Bool
+  -- ^ Fix what can be fixed safely, in place.
   , nixvim :: Bool
+  -- ^ Also run 'nixvimChecks'.
   , toStdout :: Bool
+  -- ^ With --fix, print the fixed file instead of writing it.
   , files :: NonEmpty (SomeBase File)
+  -- ^ The files to lint.
   }
 
 -- | Lints the text of a Nix file, or says why it doesn't parse.
@@ -65,6 +71,7 @@ lint opts = do
             else when (r.text /= input) $ writeFileBS path (encodeUtf8 r.text)
           pure (Just (map (path,) r.remaining))
 
+-- | An idea in a file, as it's printed.
 ideaJSON :: FilePath -> Idea -> Value
 ideaJSON file i =
   object

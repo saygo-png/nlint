@@ -43,9 +43,11 @@ import Relude hiding (span, universe)
 pattern Sym :: Text -> NExprLoc
 pattern Sym name <- (node -> NSym (VarName name))
 
+-- | `true` or `false`.
 pattern Bool :: Bool -> NExprLoc
 pattern Bool b <- (node -> NConstant (NBool b))
 
+-- | `null`.
 pattern Null :: NExprLoc
 pattern Null <- (node -> NConstant NNull)
 
@@ -53,6 +55,7 @@ pattern Null <- (node -> NConstant NNull)
 pattern Str :: Text -> NExprLoc
 pattern Str text <- (node -> NStr (plainString -> Just text))
 
+-- | `[ items ]`.
 pattern List :: [NExprLoc] -> NExprLoc
 pattern List items <- (node -> NList items)
 
@@ -60,6 +63,7 @@ pattern List items <- (node -> NList items)
 pattern Set :: [Binding NExprLoc] -> NExprLoc
 pattern Set bindings <- (node -> NSet NonRecursive bindings)
 
+-- | `rec { bindings }`.
 pattern RecSet :: [Binding NExprLoc] -> NExprLoc
 pattern RecSet bindings <- (node -> NSet Recursive bindings)
 
@@ -105,12 +109,15 @@ pattern Bind path value <- NamedVar (staticPath -> Just path) value _
 node :: NExprLoc -> NExprF NExprLoc
 node (Fix (AnnF _ e)) = e
 
+-- | Where the node is.
 spanOf :: NExprLoc -> SrcSpan
 spanOf (Fix (AnnF span _)) = span
 
+-- | The path as names, or Nothing if part of it is computed, like `${x}`.
 staticPath :: NAttrPath r -> Maybe [Text]
 staticPath = traverse (\case StaticKey (VarName k) -> Just k; DynamicKey _ -> Nothing) . toList
 
+-- | The text of the string, or Nothing if it has interpolation.
 plainString :: NString r -> Maybe Text
 plainString = \case
   DoubleQuoted parts -> plain parts
@@ -138,6 +145,7 @@ bindingNames = foldMap $ \case
   NamedVar{} -> mempty
   Inherit _ inherited _ -> Set.fromList (coerce inherited)
 
+-- | The names the parameters of a function bind.
 paramNames :: Params r -> Set Text
 paramNames = \case
   Param (VarName n) -> one n

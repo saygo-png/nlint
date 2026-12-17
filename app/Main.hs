@@ -1,5 +1,6 @@
 {-# LANGUAGE ApplicativeDo #-}
 
+-- | The nlint command.
 module Main (main) where
 
 import Data.Text.IO qualified as T
@@ -10,6 +11,7 @@ import Path
 import Relude hiding (fix)
 import System.IO (hSetEncoding, utf8)
 
+-- | Reads a relative or absolute file path.
 parsePath :: ReadM (SomeBase File)
 parsePath = do
   pathStr <- readerAsk
@@ -17,6 +19,7 @@ parsePath = do
     Left e -> readerAbort . ErrorMsg $ show e
     Right a -> pure a
 
+-- | The command line, with its help.
 parserInfo :: ParserInfo Options
 parserInfo =
   info
@@ -25,6 +28,7 @@ parserInfo =
         <> footer "Exits with 1 when an idea is left or a file fails to parse."
     )
 
+-- | The flags and the files.
 parseOptions :: Parser Options
 parseOptions = do
   fix <- switch (long "fix" <> short 'f' <> help "Fix what can be fixed safely, in place, then print what is left")
@@ -35,6 +39,7 @@ parseOptions = do
   where
     file = argument parsePath (metavar "FILE..." <> help "Nix files to lint")
 
+-- | Lints the files given on the command line.
 main :: IO ()
 main = do
   -- Nix files are UTF-8 whatever the locale says.

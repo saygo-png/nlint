@@ -1,3 +1,4 @@
+-- | The checks nlint runs.
 module Checks (defaultChecks, nixvimChecks) where
 
 import Check
@@ -66,7 +67,8 @@ globalBuiltins = Check "globalBuiltins" $ \case
       $ replace e name (code "builtins" <> " not needed because " <> code name <> " is in the global scope")
   _ -> pass
 
--- https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md
+-- | The builtins Nix also puts in the global scope, as listed in
+-- <https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md>.
 alwaysInScope :: Set Text
 alwaysInScope =
   Set.fromList
@@ -248,5 +250,6 @@ mergeLiterals e a b why = do
 withOthers :: [a] -> [(a, [a])]
 withOthers items = [(x, before <> after) | (before, x : after) <- zip (inits items) (tails items)]
 
+-- | The text as Markdown code.
 code :: Text -> Text
 code t = "`" <> t <> "`"

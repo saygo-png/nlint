@@ -26,15 +26,19 @@ import Text.Megaparsec.Pos (defaultTabWidth, mkPos, unPos)
 data Range = Range {begin :: Int, end :: Int}
   deriving stock (Show, Eq)
 
+-- | The text of a file, indexed for converting positions to offsets.
 data Source = Source
   { text :: Text
+  -- ^ The whole file.
   , lineStarts :: U.Vector Int
   -- ^ Offset of the first character of each line.
   }
 
+-- | Indexes the text.
 mkSource :: Text -> Source
 mkSource text = Source{text, lineStarts = U.fromList (0 : [i + 1 | (i, '\n') <- zip [0 ..] (toString text)])}
 
+-- | The line and column of a position, counting from 1.
 lineColumn :: NSourcePos -> (Int, Int)
 lineColumn (NSourcePos _ (NPos line) (NPos col)) = (unPos line, unPos col)
 
@@ -55,14 +59,17 @@ offsetToPos src name offset = do
       col = T.foldl' nextColumn 1 (slice src (src.lineStarts U.! (line - 1)) offset)
   pure $ NSourcePos name (NPos (mkPos line)) (NPos (mkPos col))
 
+-- | The column after the character. A tab moves to the next tab stop.
 nextColumn :: Int -> Char -> Int
 nextColumn col c = if c == '\t' then col + tab - ((col - 1) `rem` tab) else col + 1
   where
     tab = unPos defaultTabWidth
 
+-- | The text from the first offset up to the second.
 slice :: Source -> Int -> Int -> Text
 slice src begin end = T.take (end - begin) (T.drop begin src.text)
 
+-- | The text in the span, or Nothing if it is not in the text.
 sliceSpan :: Source -> SrcSpan -> Maybe Text
 sliceSpan src span = slice src <$> posToOffset src span.getSpanBegin <*> posToOffset src span.getSpanEnd
 
@@ -82,6 +89,7 @@ skipTrivia src offset = offset + go (T.drop offset src.text)
 -- | Where the parts of a set pattern like `args@{ a, b ? 1, ... }` are.
 data SetPattern = SetPattern
   { whole :: Range
+  -- ^ From `args@` or `{` to `}` or `@args`.
   , names :: [Range]
   -- ^ Each formal's name.
   , removals :: [Range]

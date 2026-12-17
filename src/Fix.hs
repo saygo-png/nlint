@@ -6,6 +6,7 @@ import Data.Text qualified as T
 import Idea
 import Relude hiding (span)
 
+-- | What fixing a file did.
 data FixResult = FixResult
   { text :: Text
   -- ^ The fixed text. Always parses.
@@ -67,6 +68,7 @@ pickNonOverlapping = reverse . snd . foldl' step ([], []) . sortOn key
       | otherwise = (i.edits <> taken, i : kept)
     overlaps a b = (a.begin < b.end && b.begin < a.end) || a.begin == b.begin
 
+-- | Tidies the deletions of the idea, see 'tidyDeletion'.
 tidyIdea :: Text -> Idea -> Idea
 tidyIdea txt i = i{edits = map (tidyDeletion txt) i.edits}
 
