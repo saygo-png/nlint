@@ -1,7 +1,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 
 -- | What checks find, and the edits that fix it.
-module Idea (Idea (..), Edit (..), Pos (..), fixable) where
+module Idea (Idea (..), Edit (..), Pos (..), fixable, severity) where
 
 import Relude
 
@@ -39,3 +39,7 @@ data Idea = Idea
 -- | Whether --fix can fix it.
 fixable :: Idea -> Bool
 fixable = not . null . (.edits)
+
+-- | @\"Error\"@ for what Nix rejects, which nixError finds; the rest is advice, a @\"Hint\"@.
+severity :: Idea -> Text
+severity i = if i.hint == "nixError" then "Error" else "Hint"

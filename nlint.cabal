@@ -54,6 +54,7 @@ library
     Lint
     Nixon
     Parse
+    Pretty
     Source
     Syntax
 

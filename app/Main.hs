@@ -7,16 +7,18 @@ import Data.Text.IO qualified as T
 import GHC.Clock (getMonotonicTime)
 import Lint
 import Options.Applicative
+import Pretty (ideasPretty)
 import Relude hiding (fix)
 import System.Directory (doesDirectoryExist, listDirectory, pathIsSymbolicLink)
 import System.FilePath (takeExtension, takeFileName, (</>))
-import System.IO (hSetEncoding, utf8)
+import System.IO (hIsTerminalDevice, hSetEncoding, utf8)
 
 data Options = Options
   { fix :: Bool
   , nixpkgs :: Bool
   , nixvim :: Bool
   , toStdout :: Bool
+  , json :: Bool
   , files :: NonEmpty FilePath
   }
 
@@ -25,7 +27,7 @@ parserInfo :: ParserInfo Options
 parserInfo =
   info
     (helper <*> options)
-    ( progDesc "Lints Nix files, printing the ideas as JSON"
+    ( progDesc "Lints Nix files, printing the ideas"
         <> footer "Exits with 1 when an idea is left or a file fails to parse."
     )
   where
@@ -34,6 +36,7 @@ parserInfo =
       nixpkgs <- switch (long "nixpkgs" <> help "Also run the checks for nixpkgs and NixOS modules")
       nixvim <- switch (long "nixvim" <> help "Also run the checks for nixvim configurations")
       toStdout <- switch (long "stdout" <> help "With --fix, print the fixed file instead of writing it")
+      json <- switch (long "json" <> help "Print the ideas as JSON, on one line")
       files <- (:|) <$> file <*> many file
       pure Options{..}
     file :: Parser FilePath
@@ -82,8 +85,14 @@ main = do
           | otherwise -> pass
         pure (Just (map (path,) file.ideas))
   let ideas = concat (catMaybes results)
-  unless opts.toStdout (putLBSLn (ideasJSON ideas))
-  -- After a directory, say how much was linted: the JSON alone does not tell.
+  unless opts.toStdout
+    $ if opts.json
+      then putLBSLn (ideasJSON ideas)
+      else do
+        -- Colors only for a terminal, and not if NO_COLOR is set (https://no-color.org).
+        color <- (&&) <$> hIsTerminalDevice stdout <*> (maybe True null <$> lookupEnv "NO_COLOR")
+        putText (ideasPretty color ideas)
+  -- After a directory, say how much was linted: the ideas alone do not tell.
   whenM (anyM doesDirectoryExist (toList opts.files)) $ do
     end <- getMonotonicTime
     let count = length paths

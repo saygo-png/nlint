@@ -20,7 +20,8 @@ The Nix is parsed with `nixon`.
 
 [source,sh]
 ----
-nlint FILE...                # print the ideas as JSON
+nlint FILE...                # print the ideas
+nlint --json FILE...         # print the ideas as JSON
 nlint --fix FILE...          # fix what can be fixed in place, print what is left
 nlint --fix --stdout FILE    # print the fixed file instead of writing it
 nlint --nixpkgs FILE...      # also run the checks for nixpkgs and NixOS modules
@@ -30,7 +31,7 @@ nlint --nixvim FILE...       # also run the checks for nixvim configurations
 A directory stands for every `.nix` file under it, hidden ones and symlinked directories left out.
 
 Exits with 1 when an idea is left or a file fails to parse.
-The JSON is on one line; pipe it to `jq` to read it.
+With `--json` the ideas are on one line; pipe them to `jq` to read them.
 Lines and columns count from 1, and a column is a character.
 
 == Checks
@@ -109,13 +110,14 @@ Elsewhere they'd break things, like NixOS modules, where `settings.x = null` mea
 == Editors
 
 `editors/nvim-lint.lua` is a parser for nvim-lint, for the `parser` of a linter with
-`cmd = "nlint"`, `stdin = false` and `ignore_exitcode = true`.
+`cmd = "nlint"`, `args = { "--json" }`, `stdin = false` and `ignore_exitcode = true`.
 In nixvim:
 
 [source,nix]
 ----
 plugins.lint.customLinters.nlint = {
   cmd = "nlint";
+  args = [ "--json" ];
   stdin = false;
   ignore_exitcode = true;
   parser.__raw = builtins.readFile ./nvim-lint.lua;

@@ -1,5 +1,5 @@
 -- The parser of a linter for nvim-lint (https://github.com/mfussenegger/nvim-lint), reading
--- nlint's JSON. Use it with cmd = "nlint", stdin = false and ignore_exitcode = true, as nlint
+-- nlint's JSON. Use it with cmd = "nlint", args = { "--json" }, stdin = false and ignore_exitcode = true, as nlint
 -- exits with 1 when it finds something. In nixvim, it's the parser.__raw of plugins.lint.customLinters.nlint.
 function(output, bufnr)
   local severities = {

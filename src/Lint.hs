@@ -150,8 +150,7 @@ ideaJSON :: FilePath -> Idea -> Value
 ideaJSON file i =
   object
     [ "file" .= toText file
-    , -- Nix rejects what nixError finds; the rest is advice.
-      "severity" .= (if i.hint == "nixError" then "Error" else "Hint" :: Text)
+    , "severity" .= severity i
     , "hint" .= i.hint
     , "startLine" .= i.begin.line
     , "startColumn" .= i.begin.column
