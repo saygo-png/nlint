@@ -1,0 +1,103 @@
+4:7-4:16 boolComparison "x == true" -> "x" (no fix)
+5:7-5:17 boolComparison "false != x" -> "x" (no fix)
+6:7-6:17 boolComparison "x == false" -> "!x" (no fix)
+7:7-7:20 boolComparison "(f x) != true" -> "!f x" (no fix)
+8:14-8:28 boolComparison "set.z == false" -> "!set.z" (no fix)
+11:7-11:18 boolSimplification "!(x == set)" -> "(x != set)" (fix)
+12:12-12:21 boolSimplification "!(x == 1)" -> "(x != 1)" (fix)
+15:7-15:22 deprecatedToPath "builtins.toPath" -> none (no fix)
+18:7-18:15 emptyListConcat "[ ] ++ x" -> "x" (fix)
+19:7-19:14 emptyListConcat "x ++ []" -> "x" (fix)
+22:7-22:14 emptyPattern "{ ... }" -> "_" (fix)
+26:7-26:19 redundantPatternBind "args@{ ... }" -> "args" (fix)
+27:7-27:21 redundantPatternBind "{ ... } @ args" -> "args" (fix)
+30:7-30:31 legacyLet "let { body = o; o = 1; }" -> "rec { body = o; o = 1; }.body" (fix)
+33:3-33:14 manualInheritFrom "p = pkgs.p;" -> "inherit (pkgs) p;" (fix)
+35:5-35:32 manualInheritFrom "q = pkgs.haskellPackages.q;" -> "inherit (pkgs.haskellPackages) q;" (fix)
+36:5-36:17 manualInheritFrom "r = (f x).r;" -> "inherit (f x) r;" (fix)
+37:5-37:24 manualInheritFrom "s = (f x).nested.s;" -> "inherit ((f x).nested) s;" (fix)
+44:5-44:13 repeatedKeys "u.a = 1;" -> none (no fix)
+52:9-52:29 unquotedUri "github:NixOS/nixpkgs" -> "\"github:NixOS/nixpkgs\"" (fix)
+56:7-56:38 uselessHasAttr "if set ? w then set.w else null" -> "set.w or null" (fix)
+57:7-57:43 uselessHasAttr "if set ? a.b then set.a.b else x + 1" -> "set.a.b or (x + 1)" (fix)
+58:7-58:65 uselessHasAttr "if config.services ? foo then config.services.foo else { }" -> "config.services.foo or { }" (fix)
+62:12-62:19 uselessParens "(x + 1)" -> "x + 1" (fix)
+63:12-63:15 uselessParens "(x)" -> "x" (fix)
+63:22-63:27 uselessParens "(\"s\")" -> "\"s\"" (fix)
+64:11-64:14 uselessParens "(x)" -> " x" (fix)
+64:15-64:22 uselessParens "(set.a)" -> "set.a" (fix)
+65:16-65:19 uselessParens "(x)" -> " x " (fix)
+69:15-69:29 uselessParens "(/* keep */ x)" -> "/* keep */ x" (fix)
+70:27-70:34 uselessParens "(a + 1)" -> "a + 1" (fix)
+--- fixed
+{ pkgs, x, set, config, f, other, ... }:
+{
+  # boolComparison
+  a = x == true;
+  b = false != x;
+  c = x == false;
+  d = (f x) != true;
+  e = x.y || set.z == false;
+
+  # boolSimplification
+  f = x != set;
+  g = x && (x != 1);
+
+  # deprecatedToPath
+  h = builtins.toPath "/etc";
+
+  # emptyListConcat
+  i = x;
+  j = x;
+
+  # emptyPattern
+  k = _: 1;
+  module = { ... }: { imports = [ ]; };
+
+  # redundantPatternBind
+  l = args: args.a;
+  m = args: args.a;
+
+  # legacyLet
+  n = rec { body = o; o = 1; }.body;
+
+  # manualInheritFrom
+  inherit (pkgs) p;
+  inherited = {
+    inherit (pkgs.haskellPackages) q;
+    inherit (f x) r;
+    inherit ((f x).nested) s;
+    "quoted-key" = pkgs."quoted-key";
+    t = pkgs.t or null;
+  };
+
+  # repeatedKeys
+  keys = {
+    u.a = 1;
+    u.b = 2;
+    u.c = 3;
+    v.a = 1;
+    v.b = 2;
+  };
+
+  # unquotedUri
+  url = "github:NixOS/nixpkgs";
+  quoted = "github:NixOS/nixpkgs";
+
+  # uselessHasAttr
+  w = set.w or null;
+  y = set.a.b or (x + 1);
+  z = config.services.foo or { };
+  notSame = if set ? a then other.a else null;
+
+  # uselessParens
+  parens = x + 1;
+  list = [ x (f x) "s" ];
+  call = f x set.a;
+  noSpace = map x set;
+  inheritScope = { inherit (set) a; };
+  orApp = (set.a) or null;
+  negative = f (-1);
+  comment = f /* keep */ x;
+  letBody = let a = 1; in a + 1;
+}

@@ -1,5 +1,5 @@
 2:11-2:27 listLiteralConcat "[ 1 2 ] ++ [ 3 ]" -> "[ 1 2 3 ]" (fix)
-3:15-3:27 listLiteralConcat "[ ] ++ [ 1 ]" -> "[ 1 ]" (fix)
+3:15-3:27 emptyListConcat "[ ] ++ [ 1 ]" -> "[ 1 ]" (fix)
 4:15-8:4 listLiteralConcat "[\n    1\n  ] ++ [\n    2\n  ]" -> "[\n    1\n    2\n  ]" (fix)
 9:14-13:11 listLiteralConcat "[\n    1\n    2\n  ]\n  ++ [ 3 ]" -> "[\n    1\n    2\n    3\n  ]" (fix)
 14:10-14:34 setLiteralUpdate "{ a = 1; } // { b = 2; }" -> "{ a = 1; b = 2; }" (fix)

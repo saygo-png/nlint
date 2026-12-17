@@ -1,10 +1,12 @@
 2:9-2:14 negatedBool "!true" -> "false" (fix)
 3:12-3:29 freeLetInFunc "x: let a = 1; in " -> "let a = 1; in x: " (fix)
+4:16-4:19 uselessParens "(y)" -> "y" (fix)
+5:7-5:17 uselessParens "((!false))" -> "!false" (fix)
 5:9-5:15 negatedBool "!false" -> "true" (fix)
 --- fixed
 {
   a = true;
   b = map (let a = 1; in x: a + x) [ ];
-  c = (x: x) + (y);
-  d = ((true));
+  c = (x: x) + y;
+  d = true;
 }

@@ -17,10 +17,16 @@ module Syntax (
   pattern App,
   pattern Update,
   pattern Concat,
+  pattern Equal,
+  pattern NotEqual,
+  pattern HasAttr,
+  pattern If,
   pattern Lambda,
   pattern SetLambda,
   node,
   spanOf,
+  children,
+  isAtom,
   bindingsOf,
   universe,
   boundNames,
@@ -91,6 +97,22 @@ pattern Update a b <- (node -> NBinary NUpdate a b)
 pattern Concat :: NExprLoc -> NExprLoc -> NExprLoc
 pattern Concat a b <- (node -> NBinary NConcat a b)
 
+-- | @a == b@.
+pattern Equal :: NExprLoc -> NExprLoc -> NExprLoc
+pattern Equal a b <- (node -> NBinary NEq a b)
+
+-- | @a != b@.
+pattern NotEqual :: NExprLoc -> NExprLoc -> NExprLoc
+pattern NotEqual a b <- (node -> NBinary NNEq a b)
+
+-- | @e ? a.b@ with a path of plain names.
+pattern HasAttr :: NExprLoc -> [Text] -> NExprLoc
+pattern HasAttr e path <- (node -> NHasAttr e (staticPath -> Just path))
+
+-- | @if cond then yes else no@.
+pattern If :: NExprLoc -> NExprLoc -> NExprLoc -> NExprLoc
+pattern If cond yes no <- (node -> NIf cond yes no)
+
 -- | @x: body@.
 pattern Lambda :: Text -> NExprLoc -> NExprLoc
 pattern Lambda arg body <- (node -> NAbs (Param (VarName arg)) body)
@@ -112,6 +134,24 @@ node (Fix (AnnF _ e)) = e
 -- | Where the node is.
 spanOf :: NExprLoc -> SrcSpan
 spanOf (Fix (AnnF span _)) = span
+
+-- | The nodes right inside the node.
+children :: NExprLoc -> [NExprLoc]
+children = toList . node
+
+-- | Whether nothing binds tighter than the node, so it never needs parentheses:
+-- a variable, literal, string, path, list, set, or select without @or@.
+isAtom :: NExprLoc -> Bool
+isAtom e = case node e of
+  NSym _ -> True
+  NConstant _ -> True
+  NStr _ -> True
+  NLiteralPath _ -> True
+  NEnvPath _ -> True
+  NList _ -> True
+  NSet _ _ -> True
+  NSelect Nothing _ _ -> True
+  _ -> False
 
 -- | The path as names, or Nothing if part of it is computed, like @\${x}@.
 staticPath :: NAttrPath r -> Maybe [Text]

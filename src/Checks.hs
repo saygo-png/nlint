@@ -2,14 +2,14 @@
 module Checks (defaultChecks, nixvimChecks) where
 
 import Check
-import Data.Char (isSpace)
+import Data.Char (isAlpha, isAlphaNum, isAscii, isSpace)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Nix (Binding (..), NExprLoc)
 import Relude hiding (universe)
 import Syntax
 
--- | The checks nix-linter enables by default, and some of our own.
+-- | The checks nix-linter and statix enable by default, and some of our own.
 defaultChecks :: [Check]
 defaultChecks =
   [ negatedBool
@@ -28,6 +28,18 @@ defaultChecks =
   , diyInherit
   , unfortunateArgName
   , sequentialLet
+  , boolComparison
+  , boolSimplification
+  , deprecatedToPath
+  , emptyListConcat
+  , emptyPattern
+  , redundantPatternBind
+  , legacyLet
+  , manualInheritFrom
+  , repeatedKeys
+  , unquotedUri
+  , uselessHasAttr
+  , uselessParens
   ]
 
 -- | For nixvim configurations, where they're right. Elsewhere they'd break things,
@@ -132,13 +144,13 @@ unneededRec = Check "unneededRec" $ \case
 -- | @[ a ] ++ [ b ]@ is @[ a b ]@.
 listLiteralConcat :: Check
 listLiteralConcat = Check "listLiteralConcat" $ \case
-  e@(Concat a@(List _) b@(List _)) -> mergeLiterals e a b "Two list literals can be one"
+  e@(Concat a@(List (_ : _)) b@(List (_ : _))) -> mergeLiterals e a b "Two list literals can be one"
   _ -> pass
 
 -- | @{ a = 1; } \/\/ { b = 2; }@ is @{ a = 1; b = 2; }@.
 setLiteralUpdate :: Check
 setLiteralUpdate = Check "setLiteralUpdate" $ \case
-  e@(Update a@(Set as) b@(Set bs)) ->
+  e@(Update a@(Set as@(_ : _)) b@(Set bs@(_ : _))) ->
     -- Merged, a name both define would be an error, and nested names would merge instead of being replaced.
     fixOnlyIf (Set.disjoint (bindingNames as) (bindingNames bs) && all hasStaticName (as <> bs))
       $ mergeLiterals e a b "Two set literals can be one"
@@ -146,8 +158,8 @@ setLiteralUpdate = Check "setLiteralUpdate" $ \case
   _ -> pass
   where
     isSetLiteral = \case
-      Set _ -> True
-      RecSet _ -> True
+      Set (_ : _) -> True
+      RecSet (_ : _) -> True
       _ -> False
     hasStaticName = \case
       Bind _ _ -> True
@@ -227,6 +239,153 @@ sequentialLet = Check "sequentialLet" $ \case
     fixOnlyIf safe $ suggest inLet "One let can define all of these" [removeKeepingComments inLet]
   _ -> pass
 
+-- | @x == true@ is @x@.
+boolComparison :: Check
+boolComparison = Check "boolComparison" $ \case
+  e@(Equal x (Bool b)) -> compared e x b
+  e@(Equal (Bool b) x) -> compared e x b
+  e@(NotEqual x (Bool b)) -> compared e x (not b)
+  e@(NotEqual (Bool b) x) -> compared e x (not b)
+  _ -> pass
+  where
+    -- Unless x is a bool. A null option, say, isn't true, but it's not false either.
+    compared e x True = withoutFix $ unwrap e x "Comparing with a bool literal does nothing"
+    compared e x False = do
+      negated <- negation x
+      withoutFix $ replace e negated ("Comparing with a bool literal is a roundabout " <> code "!")
+
+-- | @!(a == b)@ is @(a != b)@.
+boolSimplification :: Check
+boolSimplification = Check "boolSimplification" $ \case
+  e@(Not inner@(Equal a _)) ->
+    suggest e (code "!=" <> " says it directly") [remove (e `upTo` inner), tokenAfter a "==" `becomes` "!="]
+  _ -> pass
+
+-- | @builtins.toPath@ is deprecated.
+deprecatedToPath :: Check
+deprecatedToPath = Check "deprecatedToPath" $ \case
+  e@(Select (Sym "builtins") ["toPath"]) -> do
+    builtinsRebound <- isBound "builtins"
+    unless builtinsRebound
+      $ report e (code "builtins.toPath" <> " is deprecated, " <> code "/. + s" <> " makes a path of a string")
+  _ -> pass
+
+-- | @[ ] ++ x@ is @x@.
+emptyListConcat :: Check
+emptyListConcat = Check "emptyListConcat" $ \case
+  e@(Concat (List []) x) -> unwrap e x "Concatenating an empty list does nothing"
+  e@(Concat x (List [])) -> unwrap e x "Concatenating an empty list does nothing"
+  _ -> pass
+
+-- | @{ ... }: 1@ is @\_: 1@, but not for modules, where @{ ... }:@ is the custom.
+emptyPattern :: Check
+emptyPattern = Check "emptyPattern" $ \case
+  e@(SetLambda [] True Nothing body) | not (isModule body) -> replace (parameters e) "_" (code "_" <> " says the argument is ignored")
+  _ -> pass
+  where
+    isModule = \case
+      Set bindings -> "imports" `Set.member` bindingNames bindings
+      _ -> False
+
+-- | @args\@{ ... }: args@ is @args: args@.
+redundantPatternBind :: Check
+redundantPatternBind = Check "redundantPatternBind" $ \case
+  e@(SetLambda [] True (Just args) _) -> replace (parameters e) args "The pattern takes nothing out of the argument"
+  _ -> pass
+
+-- | The undocumented @let { body = x; }@ is @rec { body = x; }.body@.
+legacyLet :: Check
+legacyLet = Check "legacyLet" $ \case
+  -- hnix reads it as the rec set it means.
+  e@(Select set@(RecSet _) ["body"]) -> do
+    keyword <- tokenAt e "let"
+    suggest
+      e
+      (code "let { }" <> " is undocumented, a " <> code "rec" <> " set does the same")
+      [keyword `becomes` "rec", insertAfter set ".body"]
+  _ -> pass
+
+-- | @{ a = x.a; }@ is @{ inherit (x) a; }@.
+manualInheritFrom :: Check
+manualInheritFrom = Check "manualInheritFrom" $ \e ->
+  forEach (bindingsOf e) $ \binding -> do
+    Bind [name] (Select scope path) <- pure binding
+    Just (scopePath, key) <- pure (unsnoc path)
+    guard (key == name && all isIdentifier (name : scopePath))
+    scopeCode <-
+      if null scopePath
+        then sourceOf scope
+        else (<> foldMap ("." <>) scopePath) <$> sourceOf (extent scope)
+    replace binding ("inherit (" <> scopeCode <> ") " <> name <> ";") "This is what inherit is for"
+  where
+    unsnoc xs = (,) <$> viaNonEmpty init xs <*> viaNonEmpty last xs
+
+-- | @{ a.x = 1; a.y = 2; a.z = 3; }@ could be @{ a = { x = 1; y = 2; z = 3; }; }@.
+repeatedKeys :: Check
+repeatedKeys = Check "repeatedKeys" $ \case
+  Set bindings -> forEach (ordNub [key | Bind (key : _) _ <- bindings]) $ \key -> do
+    let same = [(b, rest) | b@(Bind (k : rest) _) <- bindings, k == key]
+    (firstBinding, _ : _) : _ <- pure same
+    guard (length same >= 3)
+    report firstBinding (code key <> " is set " <> show (length same) <> " times, " <> code (key <> " = { ... };") <> " would say it once")
+  _ -> pass
+
+-- | @github:a\/b@ is @\"github:a\/b\"@, see https://github.com/NixOS/rfcs/blob/master/rfcs/0045-deprecate-url-syntax.md.
+unquotedUri :: Check
+unquotedUri = Check "unquotedUri" $ \case
+  e@(Str uri) -> do
+    written <- sourceOf e
+    -- A string is written with its quotes.
+    guard (written == uri)
+    replace e ("\"" <> uri <> "\"") "URLs without quotes are deprecated"
+  _ -> pass
+
+-- | @if x ? a then x.a else y@ is @x.a or y@.
+uselessHasAttr :: Check
+uselessHasAttr = Check "uselessHasAttr" $ \case
+  e@(If (HasAttr set path) value@(Select _ _) fallback) -> do
+    setCode <- sourceOf (extent set)
+    selected <- sourceOf value
+    guard (selected == setCode <> foldMap ("." <>) path)
+    fallbackCode <- sourceOf fallback
+    let new = selected <> " or " <> if isAtom fallback then fallbackCode else "(" <> fallbackCode <> ")"
+    replace e new ("This is what " <> code "or" <> " is for")
+  _ -> pass
+
+-- | @f (x)@, @a = (f x);@ and @let in (f x)@.
+uselessParens :: Check
+uselessParens = Check "uselessParens" $ \e -> do
+  let
+    -- @inherit (x) a;@ needs them.
+    scopes = [spanOf scope | Inherit (Just scope) _ _ <- bindingsOf e]
+    atoms = [x | x <- children e, isAtom x, spanOf x `notElem` scopes]
+    values = [value | NamedVar _ value _ <- bindingsOf e] <> [body | Let _ body <- [e]]
+  forEach (atoms <> values) $ \x -> do
+    True <- hasParens x
+    -- @(x.a) or b@ is @x.a@ applied to a function called @or@.
+    Nothing <- optional (tokenAfter x "or")
+    suggest x "These parentheses do nothing" [removeParens x]
+
+-- | @!x@, with parentheses if x needs them.
+negation :: NExprLoc -> Lint Text
+negation x = do
+  xCode <- sourceOf x
+  pure $ case x of
+    App _ _ -> "!" <> xCode
+    HasAttr _ _ -> "!" <> xCode
+    _ | isAtom x -> "!" <> xCode
+    _ -> "!(" <> xCode <> ")"
+
+isIdentifier :: Text -> Bool
+isIdentifier t = case T.uncons t of
+  Just (c, rest) ->
+    isAscii c
+      && (isAlpha c || c == '_')
+      && T.all (\x -> isAscii x && (isAlphaNum x || x `elem` ("_'-" :: String))) rest
+      && t
+      `notElem` words "assert else if in inherit let or rec then with"
+  Nothing -> False
+
 -- | The two list or set literals as one, laid out like the first.
 mergeLiterals :: NExprLoc -> NExprLoc -> NExprLoc -> Text -> Lint ()
 mergeLiterals e a b why = do
@@ -239,8 +398,6 @@ mergeLiterals e a b why = do
       close = T.takeEnd 1 left
       indent = T.takeWhile isSpace (snd (T.breakOnEnd "\n" leftItems))
       merged
-        | T.null rightItems = left
-        | T.length leftItems <= 1 = right
         -- One item a line: the right ones go on lines of their own too.
         | "\n" `T.isInfixOf` leftSpace = leftItems <> "\n" <> indent <> rightItems <> leftSpace <> close
         | otherwise = leftItems <> " " <> rightItems <> T.takeWhileEnd isSpace rightInside <> close

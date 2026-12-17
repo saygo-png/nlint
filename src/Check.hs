@@ -22,7 +22,9 @@ module Check (
   becomes,
   remove,
   insertBefore,
+  insertAfter,
   removeKeepingComments,
+  removeParens,
 
   -- * Places
   Located (..),
@@ -37,6 +39,7 @@ module Check (
 
   -- * The file
   isBound,
+  hasParens,
   sourceOf,
 
   -- * Running
@@ -192,6 +195,27 @@ insertBefore target text = Change $ do
   r <- extent target
   pure [Edit r.begin r.begin text]
 
+-- | Puts the text after the target, outside its parentheses.
+insertAfter :: (Located a) => a -> Text -> Change
+insertAfter target text = Change $ do
+  r <- extent target
+  pure [Edit r.end r.end text]
+
+-- | Removes the parentheses around the node, with a space where the tokens
+-- either side would run together. Fails if there's a comment in them.
+removeParens :: NExprLoc -> Change
+removeParens e = Change $ do
+  inner <- range e
+  outer <- extent e
+  src <- askSource
+  let only c t = T.all (\x -> isSpace x || x == c) t
+      before = if outer.begin == 0 then "" else slice src (outer.begin - 1) outer.begin
+      after = slice src outer.end (outer.end + 1)
+      -- Like @f(x)@, which would become @fx@.
+      gap separators t = if T.null t || T.any (\c -> isSpace c || c `elem` separators) t then "" else " "
+  guard (inner /= outer && only '(' (slice src outer.begin inner.begin) && only ')' (slice src inner.end outer.end))
+  pure [Edit outer.begin inner.begin (gap ("([{=:;!," :: String) before), Edit inner.end outer.end (gap (")]};,." :: String) after)]
+
 -- | Removes the code in the target but not the comments.
 removeKeepingComments :: (Located a) => a -> Change
 removeKeepingComments target = Change $ do
@@ -342,7 +366,11 @@ setPatternOf lambda = do
 isBound :: Text -> Lint Bool
 isBound name = Lint (asks (Set.member name . (.context.bound)))
 
--- | The code of the target.
+-- | Whether the node is written in parentheses.
+hasParens :: NExprLoc -> Lint Bool
+hasParens e = (/=) <$> range e <*> extent e
+
+-- | The code of the target. For a node with its parentheses, use @sourceOf (extent e)@.
 sourceOf :: (Located a) => a -> Lint Text
 sourceOf target = do
   r <- range target
