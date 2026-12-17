@@ -10,9 +10,9 @@ module Nixon (
   isTrivia,
 ) where
 
+import Data.Array.IO (IOUArray, freeze, newArray_, writeArray)
+import Data.Array.Unboxed (UArray, (!))
 import Data.Text.Foreign qualified as T
-import Data.Vector.Unboxed qualified as U
-import Data.Vector.Unboxed.Mutable qualified as M
 import Foreign (Ptr, alloca, allocaBytes, castPtr, peek, peekByteOff)
 import Foreign.C (CSize (..))
 import Relude
@@ -21,12 +21,12 @@ import System.IO.Unsafe (unsafePerformIO)
 -- | A syntax tree, as arrays indexed by element: every node and token.
 -- The root is element 0. Offsets are UTF-8 bytes.
 data Tree = Tree
-  { kinds :: U.Vector Kind
-  , starts :: U.Vector Int
-  , ends :: U.Vector Int
-  , firstChild :: U.Vector Int
+  { kinds :: UArray Int Kind
+  , starts :: UArray Int Int
+  , ends :: UArray Int Int
+  , firstChild :: UArray Int Int
   -- ^ -1 for none.
-  , nextSibling :: U.Vector Int
+  , nextSibling :: UArray Int Int
   -- ^ -1 for none.
   }
 
@@ -81,27 +81,27 @@ diagnostics doc = do
 tree :: Ptr Document -> IO Tree
 tree doc = do
   n <- fromIntegral <$> elementCount doc
-  kinds <- M.new n
-  starts <- M.new n
-  ends <- M.new n
-  firstChild <- M.new n
-  nextSibling <- M.new n
+  kinds <- newArray_ (0, n - 1) :: IO (IOUArray Int Kind)
+  starts <- newArray_ (0, n - 1) :: IO (IOUArray Int Int)
+  ends <- newArray_ (0, n - 1) :: IO (IOUArray Int Int)
+  firstChild <- newArray_ (0, n - 1) :: IO (IOUArray Int Int)
+  nextSibling <- newArray_ (0, n - 1) :: IO (IOUArray Int Int)
   let link :: Word32 -> Int
       link i = if i == maxBound then -1 else fromIntegral i
   allocaBytes 24 $ \el -> for_ [0 .. n - 1] $ \i -> do
     _ <- element doc (fromIntegral i) el
-    M.write kinds i =<< peekByteOff el 0
-    M.write starts i . fromIntegral =<< (peekByteOff el 4 :: IO Word32)
-    M.write ends i . fromIntegral =<< (peekByteOff el 8 :: IO Word32)
-    M.write firstChild i . link =<< peekByteOff el 16
-    M.write nextSibling i . link =<< peekByteOff el 20
-  Tree <$> U.freeze kinds <*> U.freeze starts <*> U.freeze ends <*> U.freeze firstChild <*> U.freeze nextSibling
+    writeArray kinds i =<< peekByteOff el 0
+    writeArray starts i . fromIntegral =<< (peekByteOff el 4 :: IO Word32)
+    writeArray ends i . fromIntegral =<< (peekByteOff el 8 :: IO Word32)
+    writeArray firstChild i . link =<< peekByteOff el 16
+    writeArray nextSibling i . link =<< peekByteOff el 20
+  Tree <$> freeze kinds <*> freeze starts <*> freeze ends <*> freeze firstChild <*> freeze nextSibling
 
 -- | The elements right inside the element, tokens included.
 children :: Tree -> Int -> [Int]
-children t i = go (t.firstChild U.! i)
+children t i = go (t.firstChild ! i)
   where
-    go c = if c < 0 then [] else c : go (t.nextSibling U.! c)
+    go c = if c < 0 then [] else c : go (t.nextSibling ! c)
 
 -- | Whitespace and comments.
 isTrivia :: Kind -> Bool

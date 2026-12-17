@@ -1,7 +1,7 @@
-{ mkDerivation, base, bytestring, containers, filepath, lib
+{ mkDerivation, array, base, bytestring, containers, filepath, lib
 , microaeson, nixon_ffi, optparse-applicative, parallel, relude
 , tasty, tasty-bench, tasty-golden, tasty-hunit, tasty-quickcheck
-, text, vector
+, text
 }:
 mkDerivation {
   pname = "nlint";
@@ -10,7 +10,7 @@ mkDerivation {
   isLibrary = true;
   isExecutable = true;
   libraryHaskellDepends = [
-    base bytestring containers microaeson parallel relude text vector
+    array base bytestring containers microaeson parallel relude text
   ];
   librarySystemDepends = [ nixon_ffi ];
   executableHaskellDepends = [ base optparse-applicative relude ];
@@ -18,7 +18,7 @@ mkDerivation {
     filepath relude tasty tasty-golden tasty-hunit tasty-quickcheck
     text
   ];
-  benchmarkHaskellDepends = [ relude tasty tasty-bench vector ];
+  benchmarkHaskellDepends = [ relude tasty tasty-bench ];
   description = "Linter for Nix files";
   license = lib.meta.getLicenseFromSpdxId "GPL-3.0-or-later";
   mainProgram = "nlint";

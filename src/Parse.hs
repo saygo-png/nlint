@@ -3,7 +3,7 @@
 -- | Parsing Nix with nixon, into the syntax tree of "Syntax".
 module Parse (parse) where
 
-import Data.Vector.Unboxed qualified as U
+import Data.Array.Unboxed ((!))
 import Nixon (Kind)
 import Nixon qualified as N
 import Relude
@@ -22,25 +22,25 @@ parse src = do
 data Doc = Doc Source N.Tree
 
 kind :: Doc -> Int -> Kind
-kind (Doc _ t) i = t.kinds U.! i
+kind (Doc _ t) i = t.kinds ! i
 
 children :: Doc -> Int -> [Int]
 children (Doc _ t) = N.children t
 
 textOf :: Doc -> Int -> Text
-textOf (Doc src t) i = slice src (t.starts U.! i) (t.ends U.! i)
+textOf (Doc src t) i = slice src (t.starts ! i) (t.ends ! i)
 
 -- | Where the element starts and ends, without the whitespace and comments before it.
 -- nixon puts those in the next node, and nothing after the last token but at the end of the file.
 tight :: Doc -> Int -> Range
-tight (Doc _ t) i = Range (start i) (t.ends U.! i)
+tight (Doc _ t) i = Range (start i) (t.ends ! i)
   where
     start j
-      | t.kinds U.! j < KRoot = t.starts U.! j
-      | otherwise = maybe (t.starts U.! j) start (firstSolid (t.firstChild U.! j))
+      | t.kinds ! j < KRoot = t.starts ! j
+      | otherwise = maybe (t.starts ! j) start (firstSolid (t.firstChild ! j))
     firstSolid c
       | c < 0 = Nothing
-      | N.isTrivia (t.kinds U.! c) = firstSolid (t.nextSibling U.! c)
+      | N.isTrivia (t.kinds ! c) = firstSolid (t.nextSibling ! c)
       | otherwise = Just c
 
 -- | The elements, without whitespace and comments.

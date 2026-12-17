@@ -58,13 +58,13 @@ library
   -- Nixon's C library, the parser.
   extra-libraries: nixon_ffi
   build-depends:
+    array,
     base >=4.7 && <5,
     bytestring,
     containers,
     microaeson,
     parallel,
     text >=2.0,
-    vector,
 
 executable nlint
   import: common-options
@@ -94,7 +94,6 @@ benchmark nlint-bench
     nlint,
     tasty,
     tasty-bench,
-    vector,
 
 test-suite nlint-test
   import: common-options

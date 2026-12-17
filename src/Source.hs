@@ -13,9 +13,9 @@ module Source (
 
 import Data.ByteString qualified as B
 import Data.Char (isSpace)
+import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Unsafe qualified as T
-import Data.Vector.Unboxed qualified as U
 import Idea (Pos (..))
 import Relude
 
@@ -26,20 +26,19 @@ data Range = Range {begin :: Int, end :: Int}
 -- | The text of a file, with where its lines start.
 data Source = Source
   { text :: Text
-  , lineStarts :: U.Vector Int
-  -- ^ Offset of the first character of each line.
+  , lineStarts :: Map Int Int
+  -- ^ The offset of the first character of each line, to its number.
   }
 
 -- | Indexes the text.
 mkSource :: Text -> Source
-mkSource text = Source{text, lineStarts = U.fromList (0 : map (+ 1) (B.elemIndices 10 (encodeUtf8 text)))}
+mkSource text = Source{text, lineStarts = Map.fromDistinctAscList (zip (0 : map (+ 1) (B.elemIndices 10 (encodeUtf8 text))) [1 ..])}
 
 -- | The line and column of an offset, counting from 1. A column is a character.
 position :: Source -> Int -> Pos
 position src offset = Pos{line, column = T.length (slice src lineStart offset) + 1}
   where
-    line = U.length (U.takeWhile (<= offset) src.lineStarts)
-    lineStart = src.lineStarts U.! (line - 1)
+    (lineStart, line) = fromMaybe (0, 1) (Map.lookupLE offset src.lineStarts)
 
 -- | The text from the first offset up to the second.
 slice :: Source -> Int -> Int -> Text
