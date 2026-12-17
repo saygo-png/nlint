@@ -95,6 +95,7 @@ benchmark nlint-bench
     nlint,
     tasty,
     tasty-bench,
+    vector,
 
 test-suite nlint-test
   import: common-options

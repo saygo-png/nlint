@@ -3,7 +3,9 @@
 module Main (main) where
 
 import Check (Check (..))
+import Data.Vector.Unboxed qualified as U
 import Lint
+import Nixon qualified
 import Parse (parse)
 import Relude hiding (universe)
 import Source (mkSource)
@@ -24,7 +26,8 @@ main = do
   -- Wall-clock time, as CPU time adds up the time of every core.
   defaultMain
     . map (localOption WallTime)
-    $ [ bgroup "parse" (each (\_ -> either (const 0) (length . universe) . parse . mkSource))
+    $ [ bgroup "nixon" (each (\_ -> either (const 0) (U.length . (.kinds)) . Nixon.parse))
+      , bgroup "parse" (each (\_ -> either (const 0) (length . universe) . parse . mkSource))
       , bgroup "lint" (each (\_ -> lintText checks))
       , bgroup "lint without checks" (each (\_ -> lintText []))
       , bgroup "fix" (each (lintFile checks True))

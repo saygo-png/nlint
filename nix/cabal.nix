@@ -19,7 +19,7 @@ mkDerivation {
     filepath relude tasty tasty-golden tasty-hunit tasty-quickcheck
     text
   ];
-  benchmarkHaskellDepends = [ relude tasty tasty-bench ];
+  benchmarkHaskellDepends = [ relude tasty tasty-bench vector ];
   description = "Linter for Nix files";
   license = lib.meta.getLicenseFromSpdxId "GPL-3.0-or-later";
   mainProgram = "nlint";
