@@ -1,6 +1,6 @@
-module Lint (lint, lintText, Options (..)) where
+module Lint (lint, lintText, checksFor, Options (..)) where
 
-import Check (context, runChecks)
+import Check (Check, context, runChecks)
 import Checks
 import Control.Parallel.Strategies (parListChunk, rdeepseq, withStrategy)
 import Data.Aeson (Value, object, (.=))
@@ -18,15 +18,16 @@ import Syntax (universe)
 
 data Options = Options
   { fix :: Bool
+  , nixvim :: Bool
   , toStdout :: Bool
   , files :: NonEmpty (SomeBase File)
   }
 
 -- | Lints the text of a Nix file, or says why it doesn't parse.
-lintText :: Text -> Either Text [Idea]
-lintText txt = do
+lintText :: [Check] -> Text -> Either Text [Idea]
+lintText checks txt = do
   ast <- first show (parseNixTextLoc txt)
-  let ideasAt = runChecks (context txt ast) allChecks
+  let ideasAt = runChecks (context txt ast) checks
   pure
     . sortOn (.span)
     -- A check can find the same thing from more than one node.
@@ -44,16 +45,18 @@ lint opts = do
   unless opts.toStdout . putLBSLn . encodePretty' defConfig{confIndent = Spaces 2} $ map (uncurry ideaJSON) ideas
   when (any isNothing results || not (null ideas)) exitFailure
   where
+    checks = checksFor opts.nixvim
+
     lintFile :: SomeBase File -> IO (Maybe [(FilePath, Idea)])
     lintFile file = do
       let path = fromSomeFile file
           say msg = T.hPutStrLn stderr (toText path <> ": " <> msg)
       input <- decodeUtf8 <$> readFileBS path
-      case lintText input of
+      case lintText checks input of
         Left e -> T.hPutStrLn stderr (T.replace "<string>" (toText path) e) $> Nothing
         Right ideas | not opts.fix -> pure (Just (map (path,) ideas))
         Right ideas -> do
-          let r = fixText lintText input ideas
+          let r = fixText (lintText checks) input ideas
               n = length r.applied
           traverse_ say r.problem
           unless (n == 0) $ say ("fixed " <> show n <> (if n == 1 then " idea" else " ideas"))
@@ -80,3 +83,7 @@ ideaJSON file i =
   where
     begin = lineColumn i.span.getSpanBegin
     end = lineColumn i.span.getSpanEnd
+
+-- | The checks to run, with the nixvim ones or not.
+checksFor :: Bool -> [Check]
+checksFor nixvim = defaultChecks <> (if nixvim then nixvimChecks else [])

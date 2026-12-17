@@ -16,6 +16,7 @@ Licenses for both of those are included in the licenses directory.
 nlint FILE...                # print the ideas as JSON
 nlint --fix FILE...          # fix what can be fixed in place, print what is left
 nlint --fix --stdout FILE    # print the fixed file instead of writing it
+nlint --nixvim FILE...       # also run the checks for nixvim configurations
 ----
 
 Exits with 1 when an idea is left or a file fails to parse.
@@ -33,7 +34,6 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`emptyLet` |`let in x` is `x` |yes, keeps comments
 |`emptyInherit` |`inherit (x);` does nothing |yes
 |`globalBuiltins` |`builtins.map` is `map` |unless the name is bound in the file
-|`useRaw` |nixvim drops `null`, `"nil"`, `[]` and `{}` from `settings` |yes
 |`unusedLetBind` |`let x = 1; in 2` |yes
 |`unusedArg` |`x: 1`, `{ x, ... }: 1`, `args@{ ... }: 1` |yes, but not formals without `...`
 |`unneededRec` |`rec { a = 1; }` |yes
@@ -46,6 +46,16 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`diyInherit` |`{ x = x; }` is `{ inherit x; }` |in non-rec sets
 |`unfortunateArgName` |`x: { name = x; }` could be `name: { inherit name; }` |no
 |`sequentialLet` |`let a = 1; in let b = 2; in c` is one let |unless the names clash
+|===
+
+With `--nixvim`, for nixvim configurations only.
+Elsewhere they'd break things, like NixOS modules, where `settings.x = null` means something.
+
+[cols="1,3,2"]
+|===
+|Hint |What |Fix
+
+|`useRaw` |nixvim drops `null`, `"nil"`, `[]` and `{}` from `settings` |yes
 |===
 
 == Fixing
@@ -94,7 +104,8 @@ Replacing a node keeps its parentheses.
 Patterns: `Sym`, `Bool`, `Null`, `Str`, `List`, `Set`, `RecSet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Lambda`, `SetLambda`.
 For scopes: `uses`, `freeVars`, `bindingNames`, `usedByBindings`, `plainInherits`, `bindingsOf`, `universe`.
 Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
-Add the check to `allChecks` and a `tests/NAME.nix` for it.
+Add the check to `defaultChecks` (or `nixvimChecks`) and a `tests/NAME.nix` for it.
+Cases whose name starts with `nixvim` run with the nixvim checks.
 
 == Tests
 

@@ -28,6 +28,7 @@ parserInfo =
 parseOptions :: Parser Options
 parseOptions = do
   fix <- switch (long "fix" <> short 'f' <> help "Fix what can be fixed safely, in place, then print what is left")
+  nixvim <- switch (long "nixvim" <> help "Also run the checks for nixvim configurations")
   toStdout <- switch (long "stdout" <> help "With --fix, print the fixed file instead of writing it")
   files <- (:|) <$> file <*> many file
   pure Options{..}

@@ -1,4 +1,4 @@
-module Checks (allChecks) where
+module Checks (defaultChecks, nixvimChecks) where
 
 import Check
 import Data.Char (isSpace)
@@ -9,13 +9,12 @@ import Relude hiding (universe)
 import Syntax
 
 -- | The checks nix-linter enables by default, and some of our own.
-allChecks :: [Check]
-allChecks =
+defaultChecks :: [Check]
+defaultChecks =
   [ negatedBool
   , emptyLet
   , emptyInherit
   , globalBuiltins
-  , useRaw
   , unusedLetBind
   , unusedArg
   , unneededRec
@@ -29,6 +28,11 @@ allChecks =
   , unfortunateArgName
   , sequentialLet
   ]
+
+-- | For nixvim configurations, where they're right. Elsewhere they'd break things,
+-- like NixOS modules, where `settings.x = null` means something.
+nixvimChecks :: [Check]
+nixvimChecks = [useRaw]
 
 -- | `!true` is `false`.
 negatedBool :: Check

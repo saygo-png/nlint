@@ -10,7 +10,7 @@ import Source
 import System.FilePath (replaceExtension, takeBaseName)
 import Test.Tasty
 import Test.Tasty.Golden (findByExtension, goldenVsString)
-import Test.Tasty.HUnit (assertFailure)
+import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
 import Test.Tasty.QuickCheck (conjoin, elements, forAll, listOf, testProperty, (===))
 
 main :: IO ()
@@ -20,6 +20,10 @@ main = do
     $ testGroup
       "nlint"
       [ testGroup "golden" (map golden cases)
+      , testCase "nixvim checks are off by default" $ do
+          input <- decodeUtf8 <$> readFileBS "tests/nixvim.nix"
+          ideas <- either (assertFailure . toString) pure (lintText (checksFor False) input)
+          assertBool "useRaw ran" (all ((/= "useRaw") . (.hint)) ideas)
       , testProperty "offsetToPos and posToOffset agree" . forAll (toText <$> listOf (elements "a \t\n")) $ \t ->
           let src = mkSource t
            in conjoin [(offsetToPos src "" o >>= posToOffset src) === Just o | o <- [0 .. T.length t]]
@@ -30,8 +34,10 @@ main = do
 golden :: FilePath -> TestTree
 golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden") $ do
   input <- decodeUtf8 <$> readFileBS path
-  ideas <- either (assertFailure . toString) pure (lintText input)
-  let fixed = fixText lintText input ideas
+  -- The nixvim checks run on the nixvim cases only, as they do with --nixvim.
+  let lintText' = lintText (checksFor ("nixvim" `isPrefixOf` takeBaseName path))
+  ideas <- either (assertFailure . toString) pure (lintText' input)
+  let fixed = fixText lintText' input ideas
   traverse_ (assertFailure . toString) fixed.problem
   when (any fixable fixed.remaining) $ assertFailure "fixing left fixable ideas"
   pure . encodeUtf8 $ T.unlines (map showIdea ideas) <> "--- fixed\n" <> fixed.text
