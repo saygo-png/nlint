@@ -262,7 +262,7 @@ instance Located NExprLoc where
   range e = do
     src <- askSource
     r <- written e
-    let parens r' = slice src r'.begin (r'.begin + 1) == "(" && slice src (r'.end - 1) r'.end == ")"
+    let parens r' = charAt src r'.begin == Just '(' && charAt src (r'.end - 1) == Just ')'
     if not (parens r)
       then pure r
       else do
@@ -363,7 +363,11 @@ isBound name = Lint (asks (Set.member name . (.context.bound)))
 
 -- | Whether the node is written in parentheses.
 hasParens :: NExprLoc -> Lint Bool
-hasParens e = (/=) <$> range e <*> extent e
+hasParens e = do
+  src <- askSource
+  begin <- offset (spanOf e).getSpanBegin
+  -- Most nodes don't start with one, which is quick to see.
+  if charAt src begin /= Just '(' then pure False else (/=) <$> range e <*> extent e
 
 -- | The code of the target. For a node with its parentheses, use @sourceOf (extent e)@.
 sourceOf :: (Located a) => a -> Lint Text

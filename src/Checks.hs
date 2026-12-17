@@ -106,10 +106,12 @@ useRaw = Check "useRaw" $ \case
 -- | @let x = 1; in 2@.
 unusedLetBind :: Check
 unusedLetBind = Check "unusedLetBind" $ \case
-  Let bindings body -> forEach (withOthers bindings) $ \(binding, others) -> do
-    Bind [name] _ <- pure binding
-    guard (not (body `uses` name) && name `Set.notMember` (usedByBindings others <> bindingNames others))
-    delete binding (code name <> " is never used")
+  Let bindings body -> do
+    let usedByBody = uses body
+    forEach (withOthers (\b -> usedByBindings [b] <> bindingNames [b]) bindings) $ \(binding, inOthers) -> do
+      Bind [name] _ <- pure binding
+      guard (not (usedByBody name) && not (inOthers name))
+      delete binding (code name <> " is never used")
   _ -> pass
 
 -- | @x: 1@, @{ x }: 1@ and @args\@{ ... }: 1@.
@@ -194,14 +196,15 @@ freeLetInFunc = Check "freeLetInFunc" $ \case
 -- | @let a = 1; in rec { inherit a; }@ could be @rec { a = 1; }@.
 letInInheritRecset :: Check
 letInInheritRecset = Check "letInInheritRecset" $ \case
-  Let bindings body -> forEach (withOthers bindings) $ \(binding, others) -> do
-    Bind [name] value <- pure binding
-    guard (name `Set.notMember` usedByBindings others && body `usesCount` name == 1)
-    forEach (universe body) $ \case
-      RecSet set
-        | name `Set.member` plainInherits set && Set.disjoint (freeVars value) (bindingNames set) ->
-            report binding (code name <> " is only inherited by a rec set, it could be defined there")
-      _ -> pass
+  Let bindings body -> do
+    let usesInBody = usesCount body
+        recSets = [set | RecSet set <- universe body]
+    forEach (withOthers (\b -> usedByBindings [b]) bindings) $ \(binding, usedByOthers) -> do
+      Bind [name] value <- pure binding
+      guard (not (usedByOthers name) && usesInBody name == 1)
+      forEach recSets $ \set ->
+        when (name `Set.member` plainInherits set && Set.disjoint (freeVars value) (bindingNames set))
+          $ report binding (code name <> " is only inherited by a rec set, it could be defined there")
   _ -> pass
 
 -- | @{ x = x; }@ is @{ inherit x; }@.
@@ -389,9 +392,14 @@ mergeLiterals e a b why = do
         | otherwise = leftItems <> " " <> rightItems <> T.takeWhileEnd isSpace rightInside <> close
   replace e merged why
 
--- | Each item with all the others.
-withOthers :: [a] -> [(a, [a])]
-withOthers items = [(x, before <> after) | (before, x : after) <- zip (inits items) (tails items)]
+-- | Each item, with whether a name is among the names of the others.
+-- The names are counted once, so it takes linear time.
+withOthers :: (a -> Set Text) -> [a] -> [(a, Text -> Bool)]
+withOthers namesOf items = [(x, \name -> count name > bool 0 1 (name `Set.member` own)) | (x, own) <- zip items sets]
+  where
+    sets = map namesOf items
+    counts = Map.fromListWith (+) [(name, 1 :: Int) | set <- sets, name <- toList set]
+    count name = Map.findWithDefault 0 name counts
 
 -- | The text as Markdown code.
 code :: Text -> Text

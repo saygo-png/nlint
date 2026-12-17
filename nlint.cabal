@@ -38,6 +38,7 @@ common common-options
     OverloadedStrings
     PartialTypeSignatures
     RecordWildCards
+    StrictData
     ViewPatterns
 
 library

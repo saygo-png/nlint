@@ -229,12 +229,14 @@ freeVars :: NExprLoc -> Set Text
 freeVars = Map.keysSet . freeVarCounts
 
 -- | Whether the expression uses the variable from outside it.
+-- @uses e@ works out the variables once, for asking about many.
 uses :: NExprLoc -> Text -> Bool
-uses e name = name `Set.member` freeVars e
+uses e = let free = freeVars e in (`Set.member` free)
 
 -- | How often the expression uses the variable from outside it.
+-- @usesCount e@ works out the counts once, for asking about many.
 usesCount :: NExprLoc -> Text -> Int
-usesCount e name = Map.findWithDefault 0 name (freeVarCounts e)
+usesCount e = let counts = freeVarCounts e in \name -> Map.findWithDefault 0 name counts
 
 -- | The variables the values (and inherit scopes) of the bindings use.
 -- Not the names of plain inherits, which come from outside the bindings.

@@ -8,6 +8,7 @@ module Source (
   offsetToPos,
   lineColumn,
   slice,
+  charAt,
   from,
   trim,
   skipTrivia,
@@ -74,6 +75,10 @@ nextColumn col c = if c == '\t' then col + tab - ((col - 1) `rem` tab) else col 
 -- | The text from the first offset up to the second.
 slice :: Source -> Int -> Int -> Text
 slice src begin end = toText (take (end - begin) (from src begin))
+
+-- | The character at the offset.
+charAt :: Source -> Int -> Maybe Char
+charAt src offset = src.chars U.!? offset
 
 -- | The characters from the offset to the end, read as they're needed.
 from :: Source -> Int -> String
