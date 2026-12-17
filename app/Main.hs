@@ -8,6 +8,7 @@ import Options.Applicative
 import Options.Applicative.Types (readerAsk)
 import Path
 import Relude hiding (fix)
+import System.IO (hSetEncoding, utf8)
 
 parsePath :: ReadM (SomeBase File)
 parsePath = do
@@ -35,6 +36,8 @@ parseOptions = do
 
 main :: IO ()
 main = do
+  -- Nix files are UTF-8 whatever the locale says.
+  traverse_ (`hSetEncoding` utf8) [stdout, stderr]
   options <- execParser parserInfo
   when (options.toStdout && (not options.fix || length options.files > 1)) $ do
     T.hPutStrLn stderr "--stdout needs --fix and exactly one file"

@@ -1,0 +1,36 @@
+2:11-2:27 listLiteralConcat "[ 1 2 ] ++ [ 3 ]" -> "[ 1 2 3 ]" (fix)
+3:15-3:27 listLiteralConcat "[ ] ++ [ 1 ]" -> "[ 1 ]" (fix)
+4:15-8:4 listLiteralConcat "[\n    1\n  ] ++ [\n    2\n  ]" -> "[\n    1\n    2\n  ]" (fix)
+9:14-13:11 listLiteralConcat "[\n    1\n    2\n  ]\n  ++ [ 3 ]" -> "[\n    1\n    2\n    3\n  ]" (fix)
+14:10-14:34 setLiteralUpdate "{ a = 1; } // { b = 2; }" -> "{ a = 1; b = 2; }" (fix)
+16:17-16:41 setLiteralUpdate "{ a = 1; } // { a = 2; }" -> "{ a = 1; a = 2; }" (no fix)
+18:12-18:40 setLiteralUpdate "{ x.a = 1; } // { x.b = 2; }" -> "{ x.a = 1; x.b = 2; }" (no fix)
+19:15-19:18 unneededRec "rec" -> "" (fix)
+19:15-19:43 setLiteralUpdate "rec { a = 1; } // { b = 2; }" -> none (no fix)
+20:20-20:28 updateEmptySet "x // { }" -> "x" (fix)
+21:21-21:29 updateEmptySet "{ } // x" -> "x" (fix)
+23:28-23:43 updateEmptySet "{ } // (a || b)" -> "(a || b)" (fix)
+--- fixed
+{
+  lists = [ 1 2 3 ];
+  emptyList = [ 1 ];
+  multiline = [
+    1
+    2
+  ];
+  oneALine = [
+    1
+    2
+    3
+  ];
+  sets = { a = 1; b = 2; };
+  # The right one wins, merged it would be an error.
+  overlapping = { a = 1; } // { a = 2; };
+  # Shallow update, merged `x.a` and `x.b` would both be kept.
+  nested = { x.a = 1; } // { x.b = 2; };
+  recursive = { a = 1; b = 2; };
+  updateEmpty = x: x;
+  emptyUpdated = x: x;
+  # The parentheses stay, without them `||` would take the `==` apart.
+  keepsParens = a: b: a == (a || b);
+}

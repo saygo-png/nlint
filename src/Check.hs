@@ -1,19 +1,45 @@
 {-# LANGUAGE RoleAnnotations #-}
 
 -- | What checks are written with. A check looks at one node of a file at a time
--- and suggests changes with 'replace', 'delete', 'unwrap' or 'report'.
--- The text it found, the fix and the check's name go into the idea by themselves.
+-- and suggests changes to it. A failed match or 'guard' just means no idea.
 module Check (
+  -- * Checks
   Check (..),
   Lint,
-  Located (..),
+  forEach,
+
+  -- * Ideas
+  suggest,
   replace,
   delete,
   unwrap,
   report,
   fixOnlyIf,
+  withoutFix,
+
+  -- * Changes
+  Change,
+  becomes,
+  remove,
+  insertBefore,
+  removeKeepingComments,
+
+  -- * Places
+  Located (..),
+  Range,
+  tokenAt,
+  tokenAfter,
+  through,
+  upTo,
+  formal,
+  argsPattern,
+  parameters,
+
+  -- * The file
   isBound,
   sourceOf,
+
+  -- * Running
   Context,
   context,
   runChecks,
@@ -22,8 +48,10 @@ module Check (
 import Data.Char (isSpace)
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Fix (applyEdits)
 import Idea
 import Nix (Binding (..), NExprLoc, NSourcePos (..), SrcSpan (..))
+import Nix.Utils (Path)
 import Relude hiding (span)
 import Source
 import Syntax
@@ -36,8 +64,8 @@ data Check = Check
 
 type role Lint nominal
 
-newtype Lint a = Lint (ReaderT Env (State [Idea]) a)
-  deriving newtype (Functor, Applicative, Monad)
+newtype Lint a = Lint (ReaderT Env (MaybeT (State [Idea])) a)
+  deriving newtype (Functor, Applicative, Monad, Alternative, MonadFail)
 
 data Env = Env
   { context :: Context
@@ -49,79 +77,248 @@ data Env = Env
 data Context = Context
   { source :: Source
   , bound :: Set Text
+  , file :: Path
   }
 
 context :: Text -> NExprLoc -> Context
-context text ast = Context{source = mkSource text, bound = boundNames ast}
+context text ast = Context{source = mkSource text, bound = boundNames ast, file = (spanOf ast).getSpanBegin.getSourceName}
 
 -- | The ideas of the checks about one node.
 runChecks :: Context -> [Check] -> NExprLoc -> [Idea]
 runChecks ctx checks e = concatMap run checks
   where
     run c =
-      let Lint m = c.visit e
-       in reverse (execState (runReaderT m Env{context = ctx, check = c.name, fixing = True}) [])
+      let Lint m = attempt (c.visit e)
+       in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, fixing = True})) [])
 
--- | Things with a place in the source: nodes, bindings and spans.
-class Located a where
-  locate :: a -> Lint SrcSpan
+attempt :: Lint () -> Lint ()
+attempt m = m <|> pass
 
-instance Located SrcSpan where
-  locate = pure
+-- | Runs the action for each item. One that fails a match or 'guard' doesn't stop the others.
+forEach :: [a] -> (a -> Lint ()) -> Lint ()
+forEach items f = for_ items (attempt . f)
 
-instance Located NExprLoc where
-  locate = pure . spanOf
+-- * Ideas
 
--- | From the start of the binding to the end of its value, or the `;` of an inherit.
-instance Located (Binding NExprLoc) where
-  locate = \case
-    NamedVar _ value begin -> pure (SrcSpan begin (spanOf value).getSpanEnd)
-    -- hnix only gives where the `inherit` keyword ends, so the rest is read from the source.
-    Inherit scope _ keywordEnd -> do
-      src <- askSource
-      pure . fromMaybe (SrcSpan keywordEnd keywordEnd) $ do
-        afterKeyword <- posToOffset src keywordEnd
-        let begin = afterKeyword - T.length "inherit"
-        guard (begin >= 0 && slice src begin afterKeyword == "inherit")
-        afterScope <- maybe (Just afterKeyword) (posToOffset src . (.getSpanEnd) . spanOf) scope
-        let semicolon = skipTrivia src afterScope
-        guard (slice src semicolon (semicolon + 1) == ";")
-        SrcSpan <$> offsetToPos src keywordEnd.getSourceName begin <*> offsetToPos src keywordEnd.getSourceName (semicolon + 1)
+-- | Suggests the changes to the target. Without changes, or when they can't be made, it's only reported.
+suggest :: (Located a) => a -> Text -> [Change] -> Lint ()
+suggest target why changes = attempt $ do
+  r <- range target
+  edits <- optional (concat <$> traverse (\(Change c) -> c) changes)
+  emit r why edits
 
 -- | Suggests writing the target as the text.
 replace :: (Located a) => a -> Text -> Text -> Lint ()
-replace target new why = do
-  span <- locate target
-  src <- askSource
-  suggest span new why . maybeToList $ do
-    (begin, end) <- offsets src span
-    pure (Edit begin end new)
+replace target new why = suggest target why [target `becomes` new]
 
 -- | Suggests removing the target.
 delete :: (Located a) => a -> Text -> Lint ()
-delete target = replace target ""
+delete target why = suggest target why [remove target]
 
 -- | Suggests writing the outer node as the inner one, as it's written.
 -- Comments in the rest of the outer node stay, so that should only be keywords and brackets.
 unwrap :: NExprLoc -> NExprLoc -> Text -> Lint ()
-unwrap outer inner why = do
-  src <- askSource
-  to <- sourceOf inner
-  suggest (spanOf outer) to why . fromMaybe [] $ do
-    (outerBegin, outerEnd) <- offsets src (spanOf outer)
-    (innerBegin, innerEnd) <- offsets src (spanOf inner)
-    pure (removeKeepingComments src outerBegin innerBegin <> removeKeepingComments src innerEnd outerEnd)
+unwrap outer inner why = suggest outer why [removeKeepingComments (outer `upTo` inner), removeKeepingComments (afterEnd inner outer)]
+  where
+    afterEnd a b = Range <$> ((.end) <$> extent a) <*> ((.end) <$> range b)
 
--- | Reports the target without a fix.
-report :: (Located a) => a -> Text -> Text -> Lint ()
-report target to why = do
-  span <- locate target
-  suggest span to why []
+-- | Reports the target, without a suggestion.
+report :: (Located a) => a -> Text -> Lint ()
+report target why = attempt $ do
+  r <- range target
+  emit r why Nothing
 
--- | Fixes the suggestions inside only if the condition holds, else just reports them.
--- For when the fix could change what the code means.
+-- | Only reports the ideas inside, unless the condition holds. For fixes that could change what the code means.
 fixOnlyIf :: Bool -> Lint a -> Lint a
 fixOnlyIf ok (Lint m) = Lint (local (\env -> env{fixing = env.fixing && ok}) m)
+
+-- | Only reports the ideas inside.
+withoutFix :: Lint a -> Lint a
+withoutFix = fixOnlyIf False
+
+emit :: Range -> Text -> Maybe [Edit] -> Lint ()
+emit target why edits = do
+  env <- Lint ask
+  let src = env.context.source
+      -- From and to cover what the edits touch, even past the target.
+      r = foldl' (\acc e -> Range (min acc.begin e.begin) (max acc.end e.end)) target (fold edits)
+      local' e = Edit (e.begin - r.begin) (e.end - r.begin) e.replacement
+  span <- SrcSpan <$> position r.begin <*> position r.end
+  let idea =
+        Idea
+          { severity = Hint
+          , hint = env.check
+          , span
+          , from = slice src r.begin r.end
+          , to = applyEdits (slice src r.begin r.end) . map local' <$> edits
+          , why
+          , edits = if env.fixing then filter (not . noop) (fold edits) else []
+          }
+  Lint (lift (lift (modify' (idea :))))
+  where
+    -- A fix that changes nothing would be applied forever.
+    noop e = e.begin == e.end && T.null e.replacement
+
+-- * Changes
+
+-- | Part of a fix. It may fail when the source isn't as expected, and then there's no fix.
+newtype Change = Change (Lint [Edit])
+
+becomes :: (Located a) => a -> Text -> Change
+becomes target new = Change $ do
+  r <- range target
+  pure [Edit r.begin r.end new]
+
+remove :: (Located a) => a -> Change
+remove target = target `becomes` ""
+
+insertBefore :: (Located a) => a -> Text -> Change
+insertBefore target text = Change $ do
+  r <- extent target
+  pure [Edit r.begin r.begin text]
+
+-- | Removes the code in the target but not the comments.
+removeKeepingComments :: (Located a) => a -> Change
+removeKeepingComments target = Change $ do
+  r <- range target
+  src <- askSource
+  let code = codeRuns src r
+      gaps = zip (r.begin : map (.end) code) (map (.begin) code <> [r.end])
+  pure
+    $ if T.all isSpace (T.concat [slice src a b | (a, b) <- gaps])
+      then [Edit r.begin r.end ""]
+      else [Edit c.begin c.end "" | c <- code]
+
+-- | The stretches of code between the whitespace and comments.
+codeRuns :: Source -> Range -> [Range]
+codeRuns src r = go (skipTrivia src r.begin)
+  where
+    go i
+      | i >= r.end = []
+      | otherwise = let j = min r.end (i + max 1 (codeLength (T.drop i src.text))) in Range i j : go (skipTrivia src j)
+    codeLength t = case T.uncons t of
+      Just (c, rest) | not (isSpace c || c == '#' || "/*" `T.isPrefixOf` t) -> 1 + codeLength rest
+      _ -> 0
+
+-- * Places
+
+-- | Things with a place in the source.
+class Located a where
+  -- | What replacing it replaces.
+  range :: a -> Lint Range
+
+  -- | Where it starts and ends for what's around it. A node's parentheses
+  -- are part of its extent but not its range.
+  extent :: a -> Lint Range
+  extent = range
+
+instance Located Range where
+  range = pure
+
+-- | Replacing a node keeps its parentheses.
+instance Located NExprLoc where
+  extent = written
+  range e = do
+    src <- askSource
+    childStarts <- traverse (fmap (.begin) . written) (toList (node e))
+    let
+      -- `(a) + (b)` starts and ends with parentheses too, but its first child starts with it.
+      insideParens r
+        | slice src r.begin (r.begin + 1) == "("
+        , slice src (r.end - 1) r.end == ")"
+        , r.begin `notElem` childStarts =
+            insideParens (trimmed src (Range (r.begin + 1) (r.end - 1)))
+        | otherwise = r
+    insideParens <$> written e
+
+-- | The node as written, with its parentheses. hnix includes them in the node,
+-- and the whitespace at the end of the file in the top node.
+written :: NExprLoc -> Lint Range
+written e = do
+  src <- askSource
+  trimmed src <$> spanRange (spanOf e)
+
+trimmed :: Source -> Range -> Range
+trimmed src r =
+  let text = slice src r.begin r.end
+      leading = T.length (T.takeWhile isSpace text)
+   in Range (r.begin + leading) (r.begin + T.length (T.dropWhileEnd isSpace text))
+
+-- | A place that has to be looked for, like 'tokenAt'.
+instance (Located a) => Located (Lint a) where
+  range = (>>= range)
+  extent = (>>= extent)
+
+-- | The whole binding, `;` included.
+instance Located (Binding NExprLoc) where
+  range = \case
+    NamedVar _ value keyBegin -> do
+      begin <- offset keyBegin
+      semicolon <- tokenAfter value ";"
+      pure (Range begin semicolon.end)
+    -- hnix only gives where the `inherit` keyword ends.
+    Inherit scope _ keywordEnd -> do
+      afterKeyword <- offset keywordEnd
+      inherit <- tokenAt (Range (afterKeyword - T.length "inherit") afterKeyword) "inherit"
+      semicolon <- tokenAfter (maybe (range inherit) extent scope) ";"
+      pure (Range inherit.begin semicolon.end)
+
+-- | The token the target starts with, which has to be the text.
+tokenAt :: (Located a) => a -> Text -> Lint Range
+tokenAt target token = do
+  r <- range target
+  token' (max 0 r.begin) token
+
+-- | The next token after the target, which has to be the text.
+tokenAfter :: (Located a) => a -> Text -> Lint Range
+tokenAfter target token = do
+  r <- extent target
+  src <- askSource
+  token' (skipTrivia src r.end) token
+
+token' :: Int -> Text -> Lint Range
+token' begin token = do
+  src <- askSource
+  let r = Range begin (begin + T.length token)
+  guard (slice src r.begin r.end == token)
+  pure r
+
+-- | From the start of one to the end of the other, which is inside it or after it.
+through :: (Located a, Located b) => a -> b -> Lint Range
+through a b = Range <$> ((.begin) <$> range a) <*> ((.end) <$> extent b)
+
+-- | From the start of one to the start of the other, which is inside it or after it.
+upTo :: (Located a, Located b) => a -> b -> Lint Range
+upTo a b = Range <$> ((.begin) <$> range a) <*> ((.begin) <$> extent b)
+
+-- | The formal of a lambda like `{ a, b ? 1 }: body`, with its default and a comma, for removing it.
+formal :: NExprLoc -> Text -> Lint Range
+formal lambda name = do
+  (formals, pat) <- setPatternOf lambda
+  Just (_, r) <- pure (find ((== name) . fst) (zip formals pat.removals))
+  pure r
+
+-- | The `args@` or `@args` of a lambda like `args@{ a }: body`.
+argsPattern :: NExprLoc -> Lint Range
+argsPattern lambda = do
+  (_, pat) <- setPatternOf lambda
+  Just r <- pure pat.args
+  pure r
+
+-- | The parameters of a lambda like `args@{ a, ... }: body`, without the `:`.
+parameters :: NExprLoc -> Lint Range
+parameters lambda = (.whole) . snd <$> setPatternOf lambda
+
+setPatternOf :: NExprLoc -> Lint ([Text], SetPattern)
+setPatternOf lambda = do
+  SetLambda formals _ _ _ <- pure lambda
+  start <- (.begin) <$> range lambda
+  defaultEnds <- traverse (traverse (fmap (.end) . range) . snd) formals
+  src <- askSource
+  Just pat <- pure (setPattern src start (zip (map fst formals) defaultEnds))
+  pure (map fst formals, pat)
+
+-- * The file
 
 -- | Whether the file binds the name anywhere.
 isBound :: Text -> Lint Bool
@@ -129,47 +326,25 @@ isBound name = Lint (asks (Set.member name . (.context.bound)))
 
 sourceOf :: (Located a) => a -> Lint Text
 sourceOf target = do
-  span <- locate target
+  r <- range target
   src <- askSource
-  pure (fromMaybe "" (sliceSpan src span))
+  pure (slice src r.begin r.end)
 
 askSource :: Lint Source
 askSource = Lint (asks (.context.source))
 
-suggest :: SrcSpan -> Text -> Text -> [Edit] -> Lint ()
-suggest span to why edits = do
-  from <- sourceOf span
-  Lint $ do
-    env <- ask
-    let idea =
-          Idea
-            { severity = Hint
-            , hint = env.check
-            , span
-            , from
-            , to
-            , why
-            , edits = if env.fixing then filter (not . noop) edits else []
-            }
-    modify' (idea :)
-  where
-    -- A fix that changes nothing would be applied forever.
-    noop e = e.begin == e.end && T.null e.replacement
+offset :: NSourcePos -> Lint Int
+offset pos = do
+  src <- askSource
+  Just o <- pure (posToOffset src pos)
+  pure o
 
-offsets :: Source -> SrcSpan -> Maybe (Int, Int)
-offsets src span = (,) <$> posToOffset src span.getSpanBegin <*> posToOffset src span.getSpanEnd
+position :: Int -> Lint NSourcePos
+position o = do
+  src <- askSource
+  name <- Lint (asks (.context.file))
+  Just pos <- pure (offsetToPos src name o)
+  pure pos
 
--- | Removes the code from begin to end, but not the comments.
-removeKeepingComments :: Source -> Int -> Int -> [Edit]
-removeKeepingComments src begin end
-  | T.all isSpace (T.concat [slice src a b | (a, b) <- gaps]) = [Edit begin end ""]
-  | otherwise = [Edit a b "" | (a, b) <- code]
-  where
-    code = go (skipTrivia src begin)
-    gaps = zip (begin : map snd code) (map fst code <> [end])
-    go i
-      | i >= end = []
-      | otherwise = let j = min end (i + max 1 (codeLength (T.drop i src.text))) in (i, j) : go (skipTrivia src j)
-    codeLength t = case T.uncons t of
-      Just (c, rest) | not (isSpace c || c == '#' || "/*" `T.isPrefixOf` t) -> 1 + codeLength rest
-      _ -> 0
+spanRange :: SrcSpan -> Lint Range
+spanRange span = Range <$> offset span.getSpanBegin <*> offset span.getSpanEnd

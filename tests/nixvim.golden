@@ -1,6 +1,7 @@
-9:23-9:35 useRaw "foo1 = \"nil\"" -> "foo1.__raw = \"nil\"" (fix)
-11:38-11:46 useRaw "foo = []" -> "foo.__empty = {}" (fix)
-14:23-14:32 useRaw "baz1 = []" -> "baz1.__empty = {}" (fix)
+9:23-9:36 useRaw "foo1 = \"nil\";" -> "foo1.__raw = \"nil\";" (fix)
+11:25-11:50 unusedLetBind "settings = { foo = []; };" -> "" (fix)
+11:38-11:47 useRaw "foo = [];" -> "foo.__empty = {};" (fix)
+14:23-14:33 useRaw "baz1 = [];" -> "baz1.__empty = {};" (fix)
 --- fixed
                   {
                     foo = {};
@@ -11,9 +12,7 @@
 
                     settings = {
                       foo1.__raw = "nil";
-                      bar1 = let
-                        settings = { foo.__empty = {}; };
-                        in {};
+                      bar1.__empty = {};
 
                       baz1.__empty = {};
 

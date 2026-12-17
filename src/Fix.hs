@@ -1,5 +1,5 @@
 -- | Applying the edits of ideas to the source.
-module Fix (fixText, FixResult (..)) where
+module Fix (fixText, FixResult (..), applyEdits) where
 
 import Data.Char (isSpace)
 import Data.Text qualified as T
@@ -46,9 +46,12 @@ fixText lintText = go (100 :: Int) []
 
 -- | Applies the edits of the ideas, which must not overlap.
 applyIdeas :: Text -> [Idea] -> Text
-applyIdeas txt ideas = T.concat (go 0 edits)
+applyIdeas txt = applyEdits txt . concatMap (.edits)
+
+-- | Applies edits, which must not overlap.
+applyEdits :: Text -> [Edit] -> Text
+applyEdits txt = T.concat . go 0 . sortOn (.begin)
   where
-    edits = sortOn (.begin) (concatMap (.edits) ideas)
     go pos [] = [T.drop pos txt]
     go pos (e : es) = slice pos e.begin : e.replacement : go e.end es
     slice a b = T.take (b - a) (T.drop a txt)

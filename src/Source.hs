@@ -1,7 +1,19 @@
 -- | The text of a file, and conversions between hnix positions and offsets into it.
-module Source (Source (..), mkSource, posToOffset, offsetToPos, lineColumn, slice, sliceSpan, skipTrivia) where
+module Source (
+  Source (..),
+  Range (..),
+  SetPattern (..),
+  mkSource,
+  posToOffset,
+  offsetToPos,
+  lineColumn,
+  slice,
+  sliceSpan,
+  skipTrivia,
+  setPattern,
+) where
 
-import Data.Char (isSpace)
+import Data.Char (isAlphaNum, isSpace)
 import Data.List (elemIndex)
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as U
@@ -9,6 +21,10 @@ import Nix (NPos (..), NSourcePos (..), SrcSpan (..))
 import Nix.Utils (Path)
 import Relude hiding (span)
 import Text.Megaparsec.Pos (defaultTabWidth, mkPos, unPos)
+
+-- | From the offset 'begin' up to 'end'.
+data Range = Range {begin :: Int, end :: Int}
+  deriving stock (Show, Eq)
 
 data Source = Source
   { text :: Text
@@ -62,3 +78,69 @@ skipTrivia src offset = offset + go (T.drop offset src.text)
           let (comment, rest') = T.breakOn "*/" rest
            in if T.null rest' then 0 else 4 + T.length comment + go (T.drop 2 rest')
       | otherwise = 0
+
+-- | Where the parts of a set pattern like `args@{ a, b ? 1, ... }` are.
+data SetPattern = SetPattern
+  { whole :: Range
+  , names :: [Range]
+  -- ^ Each formal's name.
+  , removals :: [Range]
+  -- ^ What to remove to remove each formal: it, its default and a comma.
+  , args :: Maybe Range
+  -- ^ `args@` or `@args`.
+  }
+
+-- | Reads the set pattern starting at the offset, given the formals with
+-- where their defaults end. Nothing if the source doesn't match them.
+setPattern :: Source -> Int -> [(Text, Maybe Int)] -> Maybe SetPattern
+setPattern src start formals = do
+  (prefix, open) <- if at start "{" then Just (Nothing, start) else argsBefore
+  (items, close) <- go (open + 1) formals
+  let (suffix, end) = argsAfter (close + 1)
+  pure
+    SetPattern
+      { whole = Range start end
+      , names = map fst items
+      , removals = removals (map snd items)
+      , args = prefix <|> suffix
+      }
+  where
+    at i token = slice src i (i + T.length token) == token
+    identifierLength i = T.length (T.takeWhile (\c -> isAlphaNum c || c `elem` ("_'-" :: String)) (T.drop i src.text))
+
+    argsBefore = do
+      let n = identifierLength start
+          atSign = skipTrivia src (start + n)
+          open = skipTrivia src (atSign + 1)
+      guard (n > 0 && at atSign "@" && at open "{")
+      pure (Just (Range start open), open)
+
+    argsAfter afterClose =
+      let atSign = skipTrivia src afterClose
+          name = skipTrivia src (atSign + 1)
+          n = identifierLength name
+       in if at atSign "@" && n > 0 then (Just (Range afterClose (name + n)), name + n) else (Nothing, afterClose)
+
+    -- Each formal as (its name, its end and the comma after it), and where the `}` is.
+    go i = \case
+      [] -> do
+        let dots = skipTrivia src i
+            close = if at dots "..." then skipTrivia src (dots + 3) else dots
+        guard (at close "}")
+        pure ([], close)
+      (name, defaultEnd) : rest -> do
+        let nameBegin = skipTrivia src i
+            nameEnd = nameBegin + T.length name
+            itemEnd = fromMaybe nameEnd defaultEnd
+            next = skipTrivia src itemEnd
+            comma = if at next "," then Just next else Nothing
+        guard (at nameBegin name && identifierLength nameBegin == T.length name)
+        (items, close) <- go (maybe next (+ 1) comma) rest
+        pure ((Range nameBegin nameEnd, (nameBegin, itemEnd, comma)) : items, close)
+
+    -- With the comma after it, or else the one before it.
+    removals items = zipWith removal (Nothing : map (\(_, _, c) -> c) items) items
+    removal before (begin, end, after) = case (after, before) of
+      (Just comma, _) -> Range begin (comma + 1)
+      (Nothing, Just comma) -> Range comma end
+      (Nothing, Nothing) -> Range begin end

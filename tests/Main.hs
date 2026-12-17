@@ -38,6 +38,6 @@ golden path = goldenVsString (takeBaseName path) (replaceExtension path "golden"
 
 showIdea :: Idea -> Text
 showIdea i =
-  T.unwords [pos i.span.getSpanBegin <> "-" <> pos i.span.getSpanEnd, i.hint, show i.from, "->", show i.to, if fixable i then "(fix)" else "(no fix)"]
+  T.unwords [pos i.span.getSpanBegin <> "-" <> pos i.span.getSpanEnd, i.hint, show i.from, "->", maybe "none" show i.to, if fixable i then "(fix)" else "(no fix)"]
   where
     pos p = let (l, c) = lineColumn p in show l <> ":" <> show c

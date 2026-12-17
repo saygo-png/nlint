@@ -1,8 +1,8 @@
 3:11-3:25 emptyInherit "inherit (lib);" -> "" (fix)
-3:30-3:37 negatedBool "(!true)" -> "false" (fix)
+3:31-3:36 negatedBool "!true" -> "false" (fix)
 4:11-4:34 emptyInherit "inherit (lib) /* ; */ ;" -> "" (fix)
 4:39-4:45 negatedBool "!false" -> "true" (fix)
-5:7-8:25 emptyLet "let\n    # just a comment\n  in\n    builtins.isNull null" -> "builtins.isNull null" (fix)
+5:7-8:25 emptyLet "let\n    # just a comment\n  in\n    builtins.isNull null" -> "\n    # just a comment\n  \n    builtins.isNull null" (fix)
 8:5-8:20 globalBuiltins "builtins.isNull" -> "isNull" (fix)
 10:5-10:19 emptyInherit "inherit (lib);" -> "" (fix)
 --- fixed

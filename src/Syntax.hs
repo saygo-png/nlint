@@ -14,14 +14,26 @@ module Syntax (
   pattern Not,
   pattern Select,
   pattern Bind,
+  pattern App,
+  pattern Update,
+  pattern Concat,
+  pattern Lambda,
+  pattern SetLambda,
   node,
   spanOf,
   bindingsOf,
   universe,
   boundNames,
+  bindingNames,
+  freeVars,
+  uses,
+  usesCount,
+  usedByBindings,
+  plainInherits,
 ) where
 
 import Data.Fix
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Nix
 import Nix.Atoms (NAtom (NBool, NNull))
@@ -44,9 +56,9 @@ pattern Str text <- (node -> NStr (plainString -> Just text))
 pattern List :: [NExprLoc] -> NExprLoc
 pattern List items <- (node -> NList items)
 
--- | An attribute set, recursive or not.
+-- | An attribute set that isn't `rec`.
 pattern Set :: [Binding NExprLoc] -> NExprLoc
-pattern Set bindings <- (node -> NSet _ bindings)
+pattern Set bindings <- (node -> NSet NonRecursive bindings)
 
 pattern RecSet :: [Binding NExprLoc] -> NExprLoc
 pattern RecSet bindings <- (node -> NSet Recursive bindings)
@@ -62,6 +74,28 @@ pattern Not e <- (node -> NUnary NNot e)
 -- | `e.a.b` with a path of plain names and no `or` default.
 pattern Select :: NExprLoc -> [Text] -> NExprLoc
 pattern Select e path <- (node -> NSelect Nothing e (staticPath -> Just path))
+
+-- | `f x`.
+pattern App :: NExprLoc -> NExprLoc -> NExprLoc
+pattern App f x <- (node -> NApp f x)
+
+-- | `a // b`.
+pattern Update :: NExprLoc -> NExprLoc -> NExprLoc
+pattern Update a b <- (node -> NBinary NUpdate a b)
+
+-- | `a ++ b`.
+pattern Concat :: NExprLoc -> NExprLoc -> NExprLoc
+pattern Concat a b <- (node -> NBinary NConcat a b)
+
+-- | `x: body`.
+pattern Lambda :: Text -> NExprLoc -> NExprLoc
+pattern Lambda arg body <- (node -> NAbs (Param (VarName arg)) body)
+
+-- | `{ a, b ? default, ... }@args: body`: the formals with their defaults,
+-- whether there's a `...`, the name of `@args` and the body.
+pattern SetLambda :: [(Text, Maybe NExprLoc)] -> Bool -> Maybe Text -> NExprLoc -> NExprLoc
+pattern SetLambda formals variadic args body <-
+  (node -> NAbs (ParamSet (coerce -> args) ((== Variadic) -> variadic) (coerce -> formals)) body)
 
 -- | `a.b = value;` with a path of plain names.
 pattern Bind :: [Text] -> NExprLoc -> Binding NExprLoc
@@ -90,11 +124,24 @@ bindingsOf :: NExprLoc -> [Binding NExprLoc]
 bindingsOf = \case
   Let bindings _ -> bindings
   Set bindings -> bindings
+  RecSet bindings -> bindings
   _ -> []
 
 -- | The node and every node inside it.
 universe :: NExprLoc -> [NExprLoc]
 universe e = e : foldMap universe (node e)
+
+-- | The names the bindings define.
+bindingNames :: [Binding r] -> Set Text
+bindingNames = foldMap $ \case
+  NamedVar (StaticKey (VarName k) :| _) _ _ -> one k
+  NamedVar{} -> mempty
+  Inherit _ inherited _ -> Set.fromList (coerce inherited)
+
+paramNames :: Params r -> Set Text
+paramNames = \case
+  Param (VarName n) -> one n
+  ParamSet name _ params -> Set.fromList (coerce (maybeToList name <> map fst params))
 
 -- | Every name a let, rec set or function argument binds anywhere in the expression.
 -- Fixes that could make a name refer to something else check it, as scopes aren't tracked.
@@ -102,12 +149,50 @@ boundNames :: NExprLoc -> Set Text
 boundNames = foldMap names . universe
   where
     names = \case
-      Let bindings _ -> foldMap bindingNames bindings
-      RecSet bindings -> foldMap bindingNames bindings
-      (node -> NAbs (Param (VarName n)) _) -> one n
-      (node -> NAbs (ParamSet name _ params) _) -> Set.fromList (coerce (maybeToList name <> map fst params))
+      Let bindings _ -> bindingNames bindings
+      RecSet bindings -> bindingNames bindings
+      (node -> NAbs params _) -> paramNames params
       _ -> mempty
-    bindingNames = \case
-      NamedVar (StaticKey (VarName k) :| _) _ _ -> one k
-      NamedVar{} -> mempty
-      Inherit _ inherited _ -> Set.fromList (coerce inherited)
+
+-- | The variables the expression takes from outside it, with how often.
+-- `inherit x;` counts as using `x`.
+freeVarCounts :: NExprLoc -> Map Text Int
+freeVarCounts e = case node e of
+  NSym (VarName v) -> one (v, 1)
+  NAbs params body -> (counts body <+> inAll params) `without` paramNames params
+  NLet bindings body -> scoped bindings (counts body)
+  NSet Recursive bindings -> scoped bindings mempty
+  NSet NonRecursive bindings -> inBindings bindings <+> plainInherits' bindings
+  other -> inAll other
+  where
+    counts = freeVarCounts
+    a <+> b = Map.unionWith (+) a b
+    inAll :: (Foldable f) => f NExprLoc -> Map Text Int
+    inAll = foldl' (\acc x -> acc <+> counts x) mempty
+    without m names = Map.withoutKeys m names
+    -- In a let or rec set the bindings see each other, but `inherit x;` takes x from outside.
+    scoped bindings inner = ((inBindings bindings <+> inner) `without` bindingNames bindings) <+> plainInherits' bindings
+    inBindings :: [Binding NExprLoc] -> Map Text Int
+    inBindings = foldl' (\acc b -> acc <+> inAll b) mempty
+    plainInherits' bindings = Map.fromListWith (+) [(coerce name, 1) | Inherit Nothing names _ <- bindings, name <- names]
+
+-- | The variables the expression takes from outside it.
+freeVars :: NExprLoc -> Set Text
+freeVars = Map.keysSet . freeVarCounts
+
+-- | Whether the expression uses the variable from outside it.
+uses :: NExprLoc -> Text -> Bool
+uses e name = name `Set.member` freeVars e
+
+-- | How often the expression uses the variable from outside it.
+usesCount :: NExprLoc -> Text -> Int
+usesCount e name = Map.findWithDefault 0 name (freeVarCounts e)
+
+-- | The variables the values (and inherit scopes) of the bindings use.
+-- Not the names of plain inherits, which come from outside the bindings.
+usedByBindings :: [Binding NExprLoc] -> Set Text
+usedByBindings = foldMap (foldMap freeVars)
+
+-- | The names `inherit name;` takes from outside the bindings.
+plainInherits :: [Binding r] -> Set Text
+plainInherits bindings = Set.fromList [coerce name | Inherit Nothing names _ <- bindings, name <- names]

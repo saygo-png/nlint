@@ -30,7 +30,7 @@ lintText txt = do
   pure
     . sortOn (.span)
     -- A check can find the same thing from more than one node.
-    . nubOrdOn (\i -> (i.hint, i.span))
+    . nubOrdOn (\i -> (i.hint, i.span, i.to))
     . concat
     . withStrategy (parListChunk 64 rdeepseq)
     $ map ideasAt (universe ast)

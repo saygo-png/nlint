@@ -22,8 +22,8 @@ data Idea = Idea
   , span :: SrcSpan
   , from :: Text
   -- ^ The source code in 'span'.
-  , to :: Text
-  -- ^ What it should be, for humans.
+  , to :: Maybe Text
+  -- ^ What 'from' would be after the suggestion, if there is one.
   , why :: Text
   , edits :: [Edit]
   -- ^ What --fix does, applied together. Empty when the idea can't be fixed safely.

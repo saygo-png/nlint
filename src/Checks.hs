@@ -1,46 +1,42 @@
 module Checks (allChecks) where
 
 import Check
+import Data.Char (isSpace)
 import Data.Set qualified as Set
-import Nix (Binding (Inherit), NExprLoc)
+import Data.Text qualified as T
+import Nix (Binding (..), NExprLoc)
 import Relude hiding (universe)
 import Syntax
 
+-- | The checks nix-linter enables by default, and some of our own.
 allChecks :: [Check]
-allChecks = [negatedBool, emptyInherit, globalBuiltins, emptyLet, useRaw]
-
--- Ideas for more checks, from nix-linter:
--- DIYInherit, EtaReduce, FreeLetInFunc, LetInInheritRecset, ListLiteralConcat,
--- SequentialLet, SetLiteralUpdate, UnfortunateArgName, UnneededRec, UnusedArg,
--- UnusedLetBind, UpdateEmptySet, AlphabeticalArgs, AlphabeticalBindings,
--- BetaReduction, EmptyVariadicParamSet, UnneededAntiquote.
+allChecks =
+  [ negatedBool
+  , emptyLet
+  , emptyInherit
+  , globalBuiltins
+  , useRaw
+  , unusedLetBind
+  , unusedArg
+  , unneededRec
+  , listLiteralConcat
+  , setLiteralUpdate
+  , updateEmptySet
+  , etaReduce
+  , freeLetInFunc
+  , letInInheritRecset
+  , diyInherit
+  , unfortunateArgName
+  , sequentialLet
+  ]
 
 -- | `!true` is `false`.
 negatedBool :: Check
 negatedBool = Check "negatedBool" $ \case
-  e@(Not (Bool b)) -> replace e new ("`" <> new <> "` is clearer")
+  e@(Not (Bool b)) -> replace e new (code new <> " is clearer")
     where
       new = bool "true" "false" b
   _ -> pass
-
--- | `builtins.map` is `map`.
-globalBuiltins :: Check
-globalBuiltins = Check "globalBuiltins" $ \case
-  e@(Select (Sym "builtins") [name]) | name `Set.member` alwaysInScope -> do
-    builtinsRebound <- isBound "builtins"
-    shadowed <- isBound name
-    unless builtinsRebound
-      . fixOnlyIf (not shadowed)
-      $ replace e name ("`builtins` not needed because `" <> name <> "` is in the global scope")
-  _ -> pass
-
--- https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md
-alwaysInScope :: Set Text
-alwaysInScope =
-  Set.fromList
-    . words
-    $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
-      \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
 
 -- | `let in x` is `x`.
 emptyLet :: Check
@@ -51,17 +47,35 @@ emptyLet = Check "emptyLet" $ \case
 -- | `inherit (x);` does nothing.
 emptyInherit :: Check
 emptyInherit = Check "emptyInherit" $ \e ->
-  for_ (bindingsOf e) $ \case
+  forEach (bindingsOf e) $ \case
     b@(Inherit _ [] _) -> delete b "An empty inherit does nothing"
     _ -> pass
+
+-- | `builtins.map` is `map`.
+globalBuiltins :: Check
+globalBuiltins = Check "globalBuiltins" $ \case
+  e@(Select (Sym "builtins") [name]) | name `Set.member` alwaysInScope -> do
+    builtinsRebound <- isBound "builtins"
+    shadowed <- isBound name
+    unless builtinsRebound
+      . fixOnlyIf (not shadowed)
+      $ replace e name (code "builtins" <> " not needed because " <> code name <> " is in the global scope")
+  _ -> pass
+
+-- https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md
+alwaysInScope :: Set Text
+alwaysInScope =
+  Set.fromList
+    . words
+    $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
+      \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
 
 -- | Nixvim drops nulls and empty tables from `settings` when it generates Lua.
 useRaw :: Check
 useRaw = Check "useRaw" $ \case
-  Set bindings -> for_ [b | Bind ["settings"] value <- bindings, Set nested <- universe value, b <- nested] $ \case
-    b@(Bind [key] (filtered -> Just (attr, new))) ->
-      replace b (key <> "." <> attr <> " = " <> new) "This gets filtered during Lua generation"
-    _ -> pass
+  Set bindings -> forEach [b | Bind ["settings"] value <- bindings, Set nested <- universe value, b <- nested] $ \b -> do
+    Bind [key] (filtered -> Just (attr, new)) <- pure b
+    replace b (key <> "." <> attr <> " = " <> new <> ";") "This gets filtered during Lua generation"
   _ -> pass
   where
     filtered :: NExprLoc -> Maybe (Text, Text)
@@ -71,3 +85,164 @@ useRaw = Check "useRaw" $ \case
       Str "nil" -> Just ("__raw", "\"nil\"")
       Null -> Just ("__raw", "\"nil\"")
       _ -> Nothing
+
+-- | `let x = 1; in 2`.
+unusedLetBind :: Check
+unusedLetBind = Check "unusedLetBind" $ \case
+  Let bindings body -> forEach (withOthers bindings) $ \(binding, others) -> do
+    Bind [name] _ <- pure binding
+    guard (not (body `uses` name) && name `Set.notMember` (usedByBindings others <> bindingNames others))
+    delete binding (code name <> " is never used")
+  _ -> pass
+
+-- | `x: 1`, `{ x }: 1` and `args@{ ... }: 1`.
+unusedArg :: Check
+unusedArg = Check "unusedArg" $ \case
+  e@(Lambda arg body) -> do
+    guard (unusedIn body arg)
+    replace (tokenAt e arg) "_" (code arg <> " is never used")
+  e@(SetLambda formals variadic args body) -> do
+    let defaults = mapMaybe snd formals
+        unused name = unusedIn body name && not (any (`uses` name) defaults)
+    forEach formals $ \(name, _) -> do
+      guard (unused name)
+      -- Without `...`, calling it with the argument would become an error.
+      fixOnlyIf variadic $ suggest (parameters e) (code name <> " is never used") [remove (formal e name)]
+    forEach (maybeToList args) $ \name -> do
+      guard (unused name)
+      suggest (parameters e) (code name <> " is never used") [remove (argsPattern e)]
+  _ -> pass
+  where
+    unusedIn body name = not ("_" `T.isPrefixOf` name) && not (body `uses` name)
+
+-- | `rec { a = 1; }`.
+unneededRec :: Check
+unneededRec = Check "unneededRec" $ \case
+  e@(RecSet bindings) -> do
+    guard (Set.disjoint (bindingNames bindings) (usedByBindings bindings))
+    delete (tokenAt e "rec") "Nothing in the set refers to the set's own names"
+  _ -> pass
+
+-- | `[ a ] ++ [ b ]` is `[ a b ]`.
+listLiteralConcat :: Check
+listLiteralConcat = Check "listLiteralConcat" $ \case
+  e@(Concat a@(List _) b@(List _)) -> mergeLiterals e a b "Two list literals can be one"
+  _ -> pass
+
+-- | `{ a = 1; } // { b = 2; }` is `{ a = 1; b = 2; }`.
+setLiteralUpdate :: Check
+setLiteralUpdate = Check "setLiteralUpdate" $ \case
+  e@(Update a@(Set as) b@(Set bs)) ->
+    -- Merged, a name both define would be an error, and nested names would merge instead of being replaced.
+    fixOnlyIf (Set.disjoint (bindingNames as) (bindingNames bs) && all hasStaticName (as <> bs))
+      $ mergeLiterals e a b "Two set literals can be one"
+  e@(Update a b) | isSetLiteral a && isSetLiteral b -> report e "Two set literals could be one"
+  _ -> pass
+  where
+    isSetLiteral = \case
+      Set _ -> True
+      RecSet _ -> True
+      _ -> False
+    hasStaticName = \case
+      Bind _ _ -> True
+      Inherit{} -> True
+      _ -> False
+
+-- | `x // {}` is `x`.
+updateEmptySet :: Check
+updateEmptySet = Check "updateEmptySet" $ \case
+  e@(Update x (Set [])) -> unwrap e x "Updating with an empty set does nothing"
+  e@(Update (Set []) x) -> unwrap e x "Updating an empty set does nothing"
+  _ -> pass
+
+-- | `x: f x` is `f`.
+etaReduce :: Check
+etaReduce = Check "etaReduce" $ \case
+  e@(Lambda x (App f (Sym x')))
+    | x == x' && not (f `uses` x) ->
+        -- `builtins.functionArgs`, which callPackage uses, sees the difference.
+        withoutFix $ unwrap e f ("The function only passes " <> code x <> " on to another")
+  _ -> pass
+
+-- | `x: let a = 1; in a` is `let a = 1; in x: a`, which defines a once.
+freeLetInFunc :: Check
+freeLetInFunc = Check "freeLetInFunc" $ \case
+  e@(Lambda x letIn@(Let bindings body)) -> do
+    guard (x `Set.notMember` usedByBindings bindings && x `Set.notMember` bindingNames bindings)
+    suggest
+      (e `upTo` body)
+      ("The let doesn't use " <> code x <> ", so it can be outside the function")
+      [remove (e `upTo` letIn), insertBefore body (x <> ": ")]
+  _ -> pass
+
+-- | `let a = 1; in rec { inherit a; }` could be `rec { a = 1; }`.
+letInInheritRecset :: Check
+letInInheritRecset = Check "letInInheritRecset" $ \case
+  Let bindings body -> forEach (withOthers bindings) $ \(binding, others) -> do
+    Bind [name] value <- pure binding
+    guard (name `Set.notMember` usedByBindings others && body `usesCount` name == 1)
+    forEach (universe body) $ \case
+      RecSet set
+        | name `Set.member` plainInherits set && Set.disjoint (freeVars value) (bindingNames set) ->
+            report binding (code name <> " is only inherited by a rec set, it could be defined there")
+      _ -> pass
+  _ -> pass
+
+-- | `{ x = x; }` is `{ inherit x; }`.
+diyInherit :: Check
+diyInherit = Check "diyInherit" $ \e ->
+  forEach (bindingsOf e) $ \binding -> do
+    Bind [name] (Sym value) <- pure binding
+    guard (name == value)
+    case e of
+      Set _ -> replace binding ("inherit " <> name <> ";") "This is what inherit is for"
+      _ -> report binding ("This refers to itself, " <> code ("inherit " <> name <> ";") <> " would take it from outside")
+
+-- | `x: { name = x; }` could be `name: { inherit name; }`.
+unfortunateArgName :: Check
+unfortunateArgName = Check "unfortunateArgName" $ \case
+  Lambda arg body -> forEach (concatMap bindingsOf (universe body)) $ \binding -> do
+    Bind [name] (Sym value) <- pure binding
+    -- Renamed, the argument must not take the place of something else called that.
+    guard (value == arg && name /= arg && not (body `uses` name) && name `Set.notMember` boundNames body)
+    report binding ("Calling the argument " <> code name <> " would allow " <> code ("inherit " <> name <> ";"))
+  _ -> pass
+
+-- | `let a = 1; in let b = 2; in c` is `let a = 1; b = 2; in c`.
+sequentialLet :: Check
+sequentialLet = Check "sequentialLet" $ \case
+  Let outer inner@(Let innerBindings _) -> do
+    lastBinding : _ <- pure (reverse outer)
+    let inLet = tokenAfter lastBinding "in" `through` tokenAt inner "let"
+        -- Merged, the outer bindings would see the inner ones.
+        safe =
+          Set.disjoint (bindingNames outer) (bindingNames innerBindings)
+            && Set.disjoint (bindingNames innerBindings) (usedByBindings outer)
+    fixOnlyIf safe $ suggest inLet "One let can define all of these" [removeKeepingComments inLet]
+  _ -> pass
+
+-- | The two list or set literals as one, laid out like the first.
+mergeLiterals :: NExprLoc -> NExprLoc -> NExprLoc -> Text -> Lint ()
+mergeLiterals e a b why = do
+  left <- sourceOf a
+  right <- sourceOf b
+  let leftItems = T.dropWhileEnd isSpace (T.dropEnd 1 left)
+      leftSpace = T.drop (T.length leftItems) (T.dropEnd 1 left)
+      rightInside = T.dropEnd 1 (T.drop 1 right)
+      rightItems = T.strip rightInside
+      close = T.takeEnd 1 left
+      indent = T.takeWhile isSpace (snd (T.breakOnEnd "\n" leftItems))
+      merged
+        | T.null rightItems = left
+        | T.length leftItems <= 1 = right
+        -- One item a line: the right ones go on lines of their own too.
+        | "\n" `T.isInfixOf` leftSpace = leftItems <> "\n" <> indent <> rightItems <> leftSpace <> close
+        | otherwise = leftItems <> " " <> rightItems <> T.takeWhileEnd isSpace rightInside <> close
+  replace e merged why
+
+-- | Each item with all the others.
+withOthers :: [a] -> [(a, [a])]
+withOthers items = [(x, before <> after) | (before, x : after) <- zip (inits items) (tails items)]
+
+code :: Text -> Text
+code t = "`" <> t <> "`"

@@ -1,0 +1,15 @@
+2:3-2:14 unusedLetBind "unused = 1;" -> "" (fix)
+7:3-7:25 unusedLetBind "selfish = [ selfish ];" -> "" (fix)
+--- fixed
+let
+  usedByBody = 2;
+  usedByOther = 3;
+  other = usedByOther;
+  # Only refers to itself.
+  # Used through an inherit's scope.
+  scope = { a = 1; };
+  inherit (scope) a;
+  # Defined twice, removing one would change it.
+  twice = { x = 1; };
+  twice.y = 2;
+in [ usedByBody other a ]

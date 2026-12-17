@@ -22,15 +22,30 @@ Exits with 1 when an idea is left or a file fails to parse.
 
 == Checks
 
-[cols="1,3,1"]
+All of nix-linter's checks that are on by default, and some more.
+Fixes are only made when they can't change what the code means, otherwise the idea is only reported.
+
+[cols="1,3,2"]
 |===
 |Hint |What |Fix
 
 |`negatedBool` |`!true` is `false` |yes
 |`emptyLet` |`let in x` is `x` |yes, keeps comments
 |`emptyInherit` |`inherit (x);` does nothing |yes
-|`globalBuiltins` |`builtins.map` is `map` |unless the name is bound somewhere in the file
+|`globalBuiltins` |`builtins.map` is `map` |unless the name is bound in the file
 |`useRaw` |nixvim drops `null`, `"nil"`, `[]` and `{}` from `settings` |yes
+|`unusedLetBind` |`let x = 1; in 2` |yes
+|`unusedArg` |`x: 1`, `{ x, ... }: 1`, `args@{ ... }: 1` |yes, but not formals without `...`
+|`unneededRec` |`rec { a = 1; }` |yes
+|`listLiteralConcat` |`[ a ] ++ [ b ]` is `[ a b ]` |yes
+|`setLiteralUpdate` |`{ a = 1; } // { b = 2; }` is `{ a = 1; b = 2; }` |unless names overlap or nest
+|`updateEmptySet` |`x // { }` is `x` |yes
+|`etaReduce` |`x: f x` is `f` |no, `builtins.functionArgs` sees the difference
+|`freeLetInFunc` |`x: let a = 1; in a` is `let a = 1; in x: a` |yes
+|`letInInheritRecset` |`let a = 1; in rec { inherit a; }` is `rec { a = 1; }` |no
+|`diyInherit` |`{ x = x; }` is `{ inherit x; }` |in non-rec sets
+|`unfortunateArgName` |`x: { name = x; }` could be `name: { inherit name; }` |no
+|`sequentialLet` |`let a = 1; in let b = 2; in c` is one let |unless the names clash
 |===
 
 == Fixing
@@ -58,17 +73,26 @@ negatedBool = Check "negatedBool" $ \case
   _ -> pass
 ----
 
+A failed match or `guard` just means no idea, also inside `forEach`, where it skips only that item.
+
 [cols="1,3"]
 |===
-|`replace target text why` |Write the target (a node, binding or span) as the text
+|`replace target text why` |Write the target (a node, binding or other place) as the text
 |`delete target why` |Remove the target, and the blank line it leaves
 |`unwrap outer inner why` |Write the outer node as the inner one, keeping comments
-|`report target to why` |Report without a fix
-|`fixOnlyIf cond` |Only report what's inside unless the condition holds
+|`suggest target why changes` |Any fix: `becomes`, `remove`, `insertBefore`, `removeKeepingComments`
+|`report target why` |Report without a suggestion
+|`fixOnlyIf cond`, `withoutFix` |Only report what's inside, for fixes that could change the meaning
+|`tokenAt`, `tokenAfter`, `upTo`, `through` |Places that aren't nodes, like the `rec` of a set
+|`formal`, `argsPattern`, `parameters` |The parts of `args@{ a, ... }:`
 |`isBound name` |Whether the file binds the name anywhere
 |===
 
-Patterns: `Sym`, `Bool`, `Null`, `Str`, `List`, `Set`, `RecSet`, `Let`, `Not`, `Select`, `Bind`.
+The text it found, what it would become and the check's name go into the idea by themselves.
+Replacing a node keeps its parentheses.
+
+Patterns: `Sym`, `Bool`, `Null`, `Str`, `List`, `Set`, `RecSet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Lambda`, `SetLambda`.
+For scopes: `uses`, `freeVars`, `bindingNames`, `usedByBindings`, `plainInherits`, `bindingsOf`, `universe`.
 Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
 Add the check to `allChecks` and a `tests/NAME.nix` for it.
 

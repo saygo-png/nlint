@@ -13,7 +13,9 @@ mkDerivation {
     aeson aeson-pretty base containers data-fix hnix megaparsec
     parallel path relude vector
   ];
-  executableHaskellDepends = [ optparse-applicative path relude ];
+  executableHaskellDepends = [
+    base optparse-applicative path relude
+  ];
   testHaskellDepends = [
     filepath hnix relude tasty tasty-golden tasty-hunit
     tasty-quickcheck

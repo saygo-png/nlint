@@ -1,0 +1,25 @@
+2:12-2:13 unusedArg "x" -> "_" (fix)
+5:14-5:27 unusedArg "{ a, b, ... }" -> "{ a,  ... }" (fix)
+6:12-6:20 unusedArg "{ a, b }" -> "{ a }" (no fix)
+9:5-14:6 unusedArg "{\n      a,\n      b ? 2,\n      c,\n      ...\n    }" -> "{\n      a,\n      \n      c,\n      ...\n    }" (fix)
+16:10-16:28 unusedArg "{ a, b, ... }@args" -> "{ a,  ... }@args" (fix)
+16:10-16:28 unusedArg "{ a, b, ... }@args" -> "{ a, b, ... }" (fix)
+17:10-17:25 unusedArg "args@{ a, ... }" -> "{ a, ... }" (fix)
+--- fixed
+{
+  simple = _: 1;
+  used = x: x;
+  ignored = _x: 1;
+  variadic = { a, ... }: a;
+  closed = { a, b }: a;
+  defaultUses = { a, b ? a, ... }: b;
+  multiline =
+    {
+      a,
+      c,
+      ...
+    }:
+    a + c;
+  last = { a, ... }: a;
+  args = { a, ... }: a;
+}

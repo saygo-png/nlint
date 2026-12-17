@@ -1,0 +1,12 @@
+2:14-2:17 unneededRec "rec" -> "" (fix)
+4:26-4:32 etaReduce "x: f x" -> "f" (no fix)
+6:21-6:24 unneededRec "rec" -> "" (fix)
+--- fixed
+{
+  unneeded = { a = 1; b = 2; };
+  needed = rec { a = 1; b = a; };
+  selfNeeded = rec { f = x: f x; };
+  # `inherit a;` takes `a` from outside, not from the set.
+  plainInherit = a: { inherit a; b = 1; };
+  scopeNeeded = rec { s = { x = 1; }; inherit (s) x; };
+}

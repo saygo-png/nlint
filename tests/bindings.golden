@@ -1,0 +1,26 @@
+1:1-3:4 freeLetInFunc "x: let\n  own = own;\nin " -> "let\n  own = own;\nin x: " (fix)
+2:3-2:13 diyInherit "own = own;" -> none (no fix)
+5:3-5:9 diyInherit "x = x;" -> "inherit x;" (fix)
+6:15-6:21 diyInherit "y = y;" -> none (no fix)
+9:3-9:9 sequentialLet "in let" -> "" (fix)
+13:5-13:11 unusedLetBind "d = 1;" -> "" (fix)
+14:3-14:9 sequentialLet "in let" -> "" (no fix)
+18:5-18:11 letInInheritRecset "e = 1;" -> none (no fix)
+--- fixed
+let
+  own = own;
+in x: {
+  inherit own;
+  inherit x;
+  set = rec { y = y; };
+  inner = let
+    b = 1;
+    c = b;
+  in c;
+  clash = let
+    d = 2;
+  in d;
+  recSet = let
+    e = 1;
+  in rec { inherit e; f = e; };
+}
