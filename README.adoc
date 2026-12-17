@@ -2,19 +2,19 @@
 
 == About
 
-My attempt at understanding linters.
-Studying and copy pasting code from nix-linter and hlint.
-Licenses for both of those are included in the licenses directory.
-Many checks are ideas from statix.
-Nix is parsed with nixon, a Rust parser, through its C library.
+My attempt at writing a Nix linter.
+I ended up abandoning it as I had my attention elsewhere.
+I've picked it up again and vibecoded most of it to save time.
+Lots of code and ideas (like checks) have been taken from nix-linter, statix and hlint.
+Licenses for those are included in the `licenses` directory.
 
 - https://github.com/Synthetica9/nix-linter
 - https://github.com/ndmitchell/hlint
 - https://github.com/oppiliappan/statix
-- https://github.com/manic-systems/nixon
 
-The flake builds nixon and puts it in the dev shell.
-To build without Nix, install nixon's `libnixon_ffi` and `nixon.h` where the C compiler finds them.
+The Nix is parsed with `nixon`.
+
+- https://github.com/manic-systems/nixon
 
 == Usage
 
@@ -68,8 +68,6 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`uselessHasAttr` |`if x ? a then x.a else y` is `x.a or y` |yes
 |`uselessParens` |`f (x)`, `a = (f x);` and `let in (f x)` |yes
 |===
-
-statix's `unquoted_splice` is left out, as statix turns it off.
 
 With `--nixvim`, for nixvim configurations only.
 Elsewhere they'd break things, like NixOS modules, where `settings.x = null` means something.
