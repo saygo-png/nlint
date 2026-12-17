@@ -8,46 +8,41 @@ import Relude hiding (span)
 
 data FixResult = FixResult
   { text :: Text
-  -- ^ The fixed text. Always parses if the input did.
+  -- ^ The fixed text. Always parses.
   , applied :: [Idea]
   -- ^ The ideas that were fixed, in the order they were applied.
+  , remaining :: [Idea]
+  -- ^ The ideas in the fixed text.
   , problem :: Maybe Text
   -- ^ Why fixing stopped before every fixable idea was fixed.
   }
 
--- | Rounds of fixing before giving up. Each round fixes everything that doesn't overlap,
--- so this only runs out on fixes that keep making new work, which is a bug in a check.
-maxRounds :: Int
-maxRounds = 100
-
--- | Fixes the text until no fixable idea is left.
+-- | Fixes the text until no fixable idea is left, starting from the text's ideas.
 -- Each round applies every fixable idea whose edits don't overlap, then lints again,
 -- as a fix can make another fixable (removing the last inherit of a let leaves an empty let)
 -- and ideas that overlapped get fixed against the new text.
-fixText :: (Text -> Either Text [Idea]) -> Text -> Either Text FixResult
-fixText lintText input = go maxRounds [] input <$> lintText input
+fixText :: (Text -> Either Text [Idea]) -> Text -> [Idea] -> FixResult
+fixText lintText = go (100 :: Int) []
   where
-    go :: Int -> [Idea] -> Text -> [Idea] -> FixResult
     go rounds applied txt ideas
       | null fixes = done Nothing
+      -- Only fixes that keep making new work get here, which is a bug in a check.
       | rounds <= 0 = done (Just "Gave up: fixes keep producing more fixes")
-      | otherwise = case firstThatParses (batch : map one fixes) of
+      | otherwise = case firstThatParses (pickNonOverlapping fixes : map one fixes) of
           Right (chosen, txt', ideas') -> go (rounds - 1) (applied <> chosen) txt' ideas'
           Left err -> done (Just ("Fixing would make the file fail to parse: " <> err))
       where
         fixes = map (tidyIdea txt) (filter fixable ideas)
-        batch = pickNonOverlapping fixes
-        done = FixResult txt applied
+        done = FixResult txt applied ideas
 
         -- If the fixes together break the file, try them on their own: one may be at fault.
-        firstThatParses [] = Left "no fix left to try"
-        firstThatParses (chosen : rest) =
-          let txt' = applyIdeas txt chosen
-           in case lintText txt' of
-                Right ideas' -> Right (chosen, txt', ideas')
-                Left err
-                  | null rest -> Left err
-                  | otherwise -> firstThatParses rest
+        firstThatParses = \case
+          [] -> Left "no fix left to try"
+          chosen : rest ->
+            let txt' = applyIdeas txt chosen
+             in case lintText txt' of
+                  Right ideas' -> Right (chosen, txt', ideas')
+                  Left err -> if null rest then Left err else firstThatParses rest
 
 -- | Applies the edits of the ideas, which must not overlap.
 applyIdeas :: Text -> [Idea] -> Text

@@ -1,19 +1,18 @@
-module Lint (lint, lintText, Options (..), Report (..)) where
+module Lint (lint, lintText, Options (..)) where
 
 import Checks
+import Control.Parallel.Strategies (parListChunk, rdeepseq, withStrategy)
+import Data.Aeson (Value, object, (.=))
+import Data.Aeson.Encode.Pretty (Config (..), Indent (..), defConfig, encodePretty')
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import Data.Vector (Vector)
-import Data.Vector qualified as V
 import Fix
 import Idea
-import Nix (NExprLoc, parseNixTextLoc)
+import Nix (SrcSpan (..), parseNixTextLoc)
 import Path
-import Pretty
 import Relude hiding (span, universe)
 import Source
-import Utils
 
 data Options = Options
   { fix :: Bool
@@ -21,65 +20,62 @@ data Options = Options
   , files :: NonEmpty (SomeBase File)
   }
 
-data Report = Report
-  { errors :: [Text]
-  -- ^ Checks that failed.
-  , ideas :: [Idea]
-  }
-
 -- | Lints the text of a Nix file, or says why it doesn't parse.
-lintText :: Text -> Either Text Report
+lintText :: Text -> Either Text [Idea]
 lintText txt = do
   ast <- first show (parseNixTextLoc txt)
   let ctx = Ctx{source = mkSource txt, bound = boundNames ast}
-      results = parConcatMapVec (runChecks ctx) (universe ast)
+      ideasAt node = concatMap (\check -> check ctx node) allChecks
   pure
-    Report
-      { errors = lefts (V.toList results)
-      , -- A check can find the same thing from more than one node.
-        ideas = sortOn (.span) . nubOrdOn key . concatMap V.toList $ rights (V.toList results)
-      }
-  where
-    key i = (i.hint, i.span)
+    . sortOn (.span)
+    -- A check can find the same thing from more than one node.
+    . nubOrdOn (\i -> (i.hint, i.span))
+    . concat
+    . withStrategy (parListChunk 64 rdeepseq)
+    $ map ideasAt (universe ast)
 
-runChecks :: Ctx -> NExprLoc -> Vector (Either Text (Vector Idea))
-runChecks ctx expr =
-  V.map
-    ( \case
-        SCheck c -> Right (c ctx expr)
-        ECheck c -> c ctx expr
-    )
-    allChecks
-
--- | Lints or fixes each file. Exits with 1 when an idea is left or a file can't be read.
+-- | Lints or fixes each file, printing the ideas left as JSON.
+-- Exits with 1 when an idea is left or a file fails to parse.
 lint :: Options -> IO ()
 lint opts = do
   results <- traverse lintFile (toList opts.files)
-  let ideas = concatMap snd results
-  unless opts.toStdout . putTextLn . showIdeasJSON $ V.fromList ideas
-  when (not (all fst results) || not (null ideas)) exitFailure
+  let ideas = concat (catMaybes results)
+  unless opts.toStdout . putLBSLn . encodePretty' defConfig{confIndent = Spaces 2} $ map (uncurry ideaJSON) ideas
+  when (any isNothing results || not (null ideas)) exitFailure
   where
-    lintFile :: SomeBase File -> IO (Bool, [(FilePath, Idea)])
+    lintFile :: SomeBase File -> IO (Maybe [(FilePath, Idea)])
     lintFile file = do
       let path = fromSomeFile file
-          problem msg = T.hPutStrLn stderr (toText path <> ": " <> msg)
-          parseError e = problem (T.replace "<string>" (toText path) e) $> (False, [])
-          report r = do
-            traverse_ problem r.errors
-            pure (null r.errors, map (path,) r.ideas)
+          say msg = T.hPutStrLn stderr (toText path <> ": " <> msg)
       input <- decodeUtf8 <$> readFileBS path
-      if not opts.fix
-        then either parseError report (lintText input)
-        else case fixText (fmap (.ideas) . lintText) input of
-          Left e -> parseError e
-          Right result -> do
-            traverse_ problem result.problem
-            unless (null result.applied)
-              $ problem ("fixed " <> plural (length result.applied) "idea")
-            if opts.toStdout
-              then putText result.text
-              else when (result.text /= input) $ writeFileBS path (encodeUtf8 result.text)
-            either parseError report (lintText result.text)
+      case lintText input of
+        Left e -> T.hPutStrLn stderr (T.replace "<string>" (toText path) e) $> Nothing
+        Right ideas | not opts.fix -> pure (Just (map (path,) ideas))
+        Right ideas -> do
+          let r = fixText lintText input ideas
+              n = length r.applied
+          traverse_ say r.problem
+          unless (n == 0) $ say ("fixed " <> show n <> (if n == 1 then " idea" else " ideas"))
+          if opts.toStdout
+            then putText r.text
+            else when (r.text /= input) $ writeFileBS path (encodeUtf8 r.text)
+          pure (Just (map (path,) r.remaining))
 
-plural :: Int -> Text -> Text
-plural n word = show n <> " " <> word <> (if n == 1 then "" else "s")
+ideaJSON :: FilePath -> Idea -> Value
+ideaJSON file i =
+  object
+    [ "file" .= file
+    , "severity" .= show @Text i.severity
+    , "hint" .= i.hint
+    , "startLine" .= fst begin
+    , "startColumn" .= snd begin
+    , "endLine" .= fst end
+    , "endColumn" .= snd end
+    , "from" .= i.from
+    , "to" .= i.to
+    , "why" .= i.why
+    , "fixable" .= fixable i
+    ]
+  where
+    begin = lineColumn i.span.getSpanBegin
+    end = lineColumn i.span.getSpanEnd

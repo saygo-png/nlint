@@ -1,6 +1,7 @@
-{ mkDerivation, base, containers, data-fix, directory, filepath
-, hnix, lib, megaparsec, mono-traversable, optparse-applicative
-, parallel, path, relude, vector
+{ mkDerivation, aeson, aeson-pretty, base, containers, data-fix
+, filepath, hnix, lib, megaparsec, optparse-applicative, parallel
+, path, relude, tasty, tasty-golden, tasty-hunit, tasty-quickcheck
+, vector
 }:
 mkDerivation {
   pname = "nlint";
@@ -9,11 +10,14 @@ mkDerivation {
   isLibrary = true;
   isExecutable = true;
   libraryHaskellDepends = [
-    base containers data-fix hnix megaparsec mono-traversable parallel
-    path relude vector
+    aeson aeson-pretty base containers data-fix hnix megaparsec
+    parallel path relude vector
   ];
   executableHaskellDepends = [ optparse-applicative path relude ];
-  testHaskellDepends = [ directory filepath hnix megaparsec relude ];
+  testHaskellDepends = [
+    filepath hnix relude tasty tasty-golden tasty-hunit
+    tasty-quickcheck
+  ];
   description = "Linter for Nix files";
   license = lib.meta.getLicenseFromSpdxId "GPL-3.0-or-later";
   mainProgram = "nlint";

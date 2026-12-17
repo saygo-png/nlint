@@ -48,17 +48,16 @@ library
     Fix
     Idea
     Lint
-    Pretty
     Source
-    Utils
 
   build-depends:
+    aeson,
+    aeson-pretty,
     base >=4.7 && <5,
     containers,
     data-fix,
     hnix ==0.17.*,
     megaparsec,
-    mono-traversable,
     parallel,
     path,
     vector,
@@ -83,8 +82,10 @@ test-suite nlint-test
   main-is: Main.hs
   hs-source-dirs: tests
   build-depends:
-    directory,
     filepath,
     hnix,
-    megaparsec,
     nlint,
+    tasty,
+    tasty-golden,
+    tasty-hunit,
+    tasty-quickcheck,

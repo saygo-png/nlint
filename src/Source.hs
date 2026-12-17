@@ -1,7 +1,8 @@
 -- | The text of a file, and conversions between hnix positions and offsets into it.
-module Source (Source (..), mkSource, posToOffset, offsetToPos, slice, sliceSpan, skipTrivia) where
+module Source (Source (..), mkSource, posToOffset, offsetToPos, lineColumn, slice, sliceSpan, skipTrivia) where
 
 import Data.Char (isSpace)
+import Data.List (elemIndex)
 import Data.Text qualified as T
 import Data.Vector.Unboxed qualified as U
 import Nix (NPos (..), NSourcePos (..), SrcSpan (..))
@@ -16,45 +17,38 @@ data Source = Source
   }
 
 mkSource :: Text -> Source
-mkSource text = Source{text, lineStarts = U.fromList . reverse . snd $ T.foldl' step (0, [0]) text}
-  where
-    step (!i, acc) c = (i + 1, if c == '\n' then i + 1 : acc else acc)
+mkSource text = Source{text, lineStarts = U.fromList (0 : [i + 1 | (i, '\n') <- zip [0 ..] (toString text)])}
+
+lineColumn :: NSourcePos -> (Int, Int)
+lineColumn (NSourcePos _ (NPos line) (NPos col)) = (unPos line, unPos col)
 
 -- | Offset of a position, or Nothing if it is not in the text.
 -- Columns count like megaparsec's: a tab moves to the next tab stop.
 posToOffset :: Source -> NSourcePos -> Maybe Int
 posToOffset src pos = do
-  lineStart <- src.lineStarts U.!? (unPos (coerce pos.getSourceLine) - 1)
-  let lineText = T.takeWhile (/= '\n') (T.drop lineStart src.text)
-      target = unPos (coerce pos.getSourceColumn)
-      go !col !i rest
-        | col == target = Just (lineStart + i)
-        | col > target = Nothing
-        | otherwise = case T.uncons rest of
-            Nothing -> Nothing
-            Just (c, rest') ->
-              go (nextColumn col c) (i + 1) rest'
-  go 1 0 lineText
-
-slice :: Source -> Int -> Int -> Text
-slice src begin end = T.take (end - begin) (T.drop begin src.text)
-
-sliceSpan :: Source -> SrcSpan -> Maybe Text
-sliceSpan src span = slice src <$> posToOffset src span.getSpanBegin <*> posToOffset src span.getSpanEnd
+  let (line, col) = lineColumn pos
+  lineStart <- src.lineStarts U.!? (line - 1)
+  let lineText = toString (T.takeWhile (/= '\n') (T.drop lineStart src.text))
+  (lineStart +) <$> elemIndex col (scanl nextColumn 1 lineText)
 
 -- | The position of an offset, the inverse of 'posToOffset'.
 offsetToPos :: Source -> Path -> Int -> Maybe NSourcePos
 offsetToPos src name offset = do
   guard (offset >= 0 && offset <= T.length src.text)
   let line = U.length (U.takeWhile (<= offset) src.lineStarts)
-  lineStart <- src.lineStarts U.!? (line - 1)
-  let col = T.foldl' (\c ch -> nextColumn c ch) 1 (slice src lineStart offset)
+      col = T.foldl' nextColumn 1 (slice src (src.lineStarts U.! (line - 1)) offset)
   pure $ NSourcePos name (NPos (mkPos line)) (NPos (mkPos col))
 
 nextColumn :: Int -> Char -> Int
 nextColumn col c = if c == '\t' then col + tab - ((col - 1) `rem` tab) else col + 1
   where
     tab = unPos defaultTabWidth
+
+slice :: Source -> Int -> Int -> Text
+slice src begin end = T.take (end - begin) (T.drop begin src.text)
+
+sliceSpan :: Source -> SrcSpan -> Maybe Text
+sliceSpan src span = slice src <$> posToOffset src span.getSpanBegin <*> posToOffset src span.getSpanEnd
 
 -- | Skips whitespace and comments from an offset.
 skipTrivia :: Source -> Int -> Int

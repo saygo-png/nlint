@@ -43,4 +43,4 @@ A round whose result doesn't parse is not applied.
 == Tests
 
 `cabal test` lints and fixes every `tests/*.nix` and compares that with `tests/*.golden`.
-`NLINT_ACCEPT=1 cabal test` writes the golden files.
+`cabal test --test-options=--accept` writes the golden files.
