@@ -22,7 +22,8 @@ main = do
       repository = concat (replicate 8 (take 2 files))
       each :: (NFData a) => (FilePath -> Text -> IO a) -> [Benchmark]
       each f = [bench name (nfIO (f name text)) | (name, text) <- files]
-      lint cs fixing name text = lintFiles cs fixing [(name, text)]
+      lint cs fixing name text = run cs fixing [(name, text)]
+      run cs fixing inputs = lintFiles fixing [(hintsOf cs, name, text) | (name, text) <- inputs]
   -- Wall-clock time, as CPU time adds up the time of every core.
   defaultMain
     . map (localOption WallTime)
@@ -31,7 +32,7 @@ main = do
       , bgroup "lint" (each (lint checks False))
       , bgroup "lint without checks" (each (lint [] False))
       , bgroup "fix" (each (lint checks True))
-      , bench "lint 16 files" (nfIO (lintFiles checks False repository))
-      , bench "fix 16 files" (nfIO (lintFiles checks True repository))
-      , bgroup "each check on all-packages.nix" [bench (toString c.name) (nfIO (lintFiles [c] False largest)) | c <- checksFor [Nixpkgs, Nixvim]]
+      , bench "lint 16 files" (nfIO (run checks False repository))
+      , bench "fix 16 files" (nfIO (run checks True repository))
+      , bgroup "each check on all-packages.nix" [bench (toString c.name) (nfIO (run [c] False largest)) | c <- checksFor [Nixpkgs, Nixvim]]
       ]

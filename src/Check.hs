@@ -84,6 +84,8 @@ data Env = Env
   { context :: Context
   , check :: Text
   -- ^ The name of the check.
+  , severity :: Severity
+  -- ^ How severe its ideas are.
   , fixing :: Bool
   -- ^ Whether its ideas get their fixes, see 'fixOnlyIf'.
   }
@@ -109,13 +111,13 @@ context source ast =
     , root = ast.range
     }
 
--- | The ideas of the checks about one node.
-runChecks :: Context -> [Check] -> Expr -> [Idea]
+-- | The ideas of the checks about one node, as severe as given with each check.
+runChecks :: Context -> [(Check, Severity)] -> Expr -> [Idea]
 runChecks ctx checks e = concatMap run checks
   where
-    run c =
+    run (c, severity) =
       let Lint m = attempt (c.visit e)
-       in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, fixing = True})) [])
+       in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, severity, fixing = True})) [])
 
 -- | Runs the action, and carries on if it fails.
 attempt :: Lint () -> Lint ()
@@ -202,6 +204,7 @@ emit target why edits = do
   let idea =
         Idea
           { hint = env.check
+          , severity = env.severity
           , begin = position src r.begin
           , end = position src r.end
           , from = slice src r.begin r.end

@@ -49,6 +49,7 @@ library
     Checks
     Checks.Nixpkgs
     Checks.Nixvim
+    Config
     Fix
     Idea
     Lint
@@ -65,6 +66,10 @@ library
     base >=4.7 && <5,
     bytestring,
     containers,
+    directory,
+    filepath,
+    filepattern,
+    HsYAML,
     microaeson,
     parallel,
     text >=2.0,
@@ -106,10 +111,12 @@ test-suite nlint-test
   main-is: Main.hs
   hs-source-dirs: tests
   build-depends:
+    directory,
     filepath,
     nlint,
     tasty,
     tasty-golden,
     tasty-hunit,
     tasty-quickcheck,
+    temporary,
     text,

@@ -2,9 +2,25 @@
 
 -- | Linting and fixing files. Parsing them with nixon is the only IO here:
 -- linting a parsed file and working out its fixes are pure. Reading and writing files is up to the caller.
-module Lint (lintFiles, lintTree, Linted (..), notes, Group (..), checksFor, ideasJSON) where
+module Lint (
+  lintFiles,
+  lintTree,
+  Linted (..),
+  notes,
+  ideasJSON,
 
-import Check (Check, context, runChecks)
+  -- * What to look for
+  Lints (..),
+  hintsOf,
+  checksFor,
+  allChecks,
+  checkNames,
+  nixError,
+  Group (..),
+  groupName,
+) where
+
+import Check (Check (..), context, runChecks)
 import Checks
 import Checks.Nixpkgs (nixpkgsChecks)
 import Checks.Nixvim (nixvimChecks)
@@ -17,7 +33,7 @@ import Data.Text qualified as T
 import Fix
 import Idea
 import Parse (parse)
-import Relude hiding (universe)
+import Relude hiding (group, universe)
 import Source (Range (..), Source, mkSource, position, skipTrivia, slice)
 import Syntax (Expr, universe)
 
@@ -27,11 +43,41 @@ data Group
     Nixpkgs
   | -- | nixvim configurations, with @--nixvim@.
     Nixvim
-  deriving stock (Eq)
+  deriving stock (Show, Eq, Ord, Enum, Bounded)
+
+-- | What configs call it.
+groupName :: Group -> Text
+groupName = \case
+  Nixpkgs -> "nixpkgs"
+  Nixvim -> "nixvim"
+
+-- | Every check, with the group it's in unless it's on by default.
+allChecks :: [(Maybe Group, [Check])]
+allChecks = [(Nothing, defaultChecks), (Just Nixpkgs, nixpkgsChecks), (Just Nixvim, nixvimChecks)]
 
 -- | The default checks, and the ones of the groups.
 checksFor :: [Group] -> [Check]
-checksFor groups = defaultChecks <> [c | Nixpkgs `elem` groups, c <- nixpkgsChecks] <> [c | Nixvim `elem` groups, c <- nixvimChecks]
+checksFor groups = concat [checks | (group, checks) <- allChecks, maybe True (`elem` groups) group]
+
+-- | The names of every check, and 'nixError'.
+checkNames :: [Text]
+checkNames = nixError : [check.name | (_, checks) <- allChecks, check <- checks]
+
+-- | What to look for in a file.
+data Lints = Lints
+  { checks :: [(Check, Severity)]
+  -- ^ The checks to run, with how severe their ideas are.
+  , nixErrors :: Severity
+  -- ^ How severe a 'nixError' is.
+  }
+
+-- | The ideas of the checks as hints, and what Nix rejects as errors.
+hintsOf :: [Check] -> Lints
+hintsOf checks = Lints{checks = map (,Hint) checks, nixErrors = Error}
+
+-- | The hint of what Nix rejects a file for, which no check finds.
+nixError :: Text
+nixError = "nixError"
 
 -- | A parsed file.
 data Parsed = Parsed
@@ -42,22 +88,23 @@ data Parsed = Parsed
   }
 
 -- | The ideas of the checks about a parsed file, worked out in parallel over its nodes,
--- and its problems, as @nixError@ ideas.
-lintTree :: [Check] -> Parsed -> [Idea]
-lintTree checks p =
+-- and its problems, as 'nixError' ideas.
+lintTree :: Lints -> Parsed -> [Idea]
+lintTree lints p =
   sortOn (\i -> (i.begin, i.end))
     -- A check can find the same thing from more than one node.
     . nubOrdOn (\i -> (i.hint, i.begin, i.end, i.to))
-    . (map problem p.problems <>)
+    . ([problem r | lints.nixErrors /= Ignore, r <- p.problems] <>)
     . concat
     . withStrategy (parListChunk 64 rdeepseq)
-    $ map (runChecks (context p.source p.ast) checks) (universe p.ast)
+    $ map (runChecks (context p.source p.ast) lints.checks) (universe p.ast)
   where
     -- nixon's ranges start with the whitespace before them.
     problem (r, why) =
       let begin = skipTrivia p.source r.begin
        in Idea
-            { hint = "nixError"
+            { hint = nixError
+            , severity = lints.nixErrors
             , begin = position p.source begin
             , end = position p.source r.end
             , from = slice p.source begin r.end
@@ -94,26 +141,26 @@ notes l = maybeToList l.problem <> ["fixed " <> show l.fixed <> (if l.fixed == 1
 -- | Lints the files, fixing them if asked, or says why one doesn't parse.
 -- Parsing is the only IO, done on a thread per file. The files go through each step
 -- together, so linting them, which is pure, is done in parallel too.
-lintFiles :: [Check] -> Bool -> [(FilePath, Text)] -> IO [Either Text Linted]
-lintFiles checks fixing files = do
-  parsed <- concurrently (parseText . snd) files
-  let linted = inParallel [lintParsed text <$> p | ((_, text), p) <- zip files parsed]
-  done <- if fixing then fixRounds checks 100 linted else pure linted
-  pure [first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) l | ((path, _), l) <- zip files done]
+lintFiles :: Bool -> [(Lints, FilePath, Text)] -> IO [Either Text Linted]
+lintFiles fixing files = do
+  parsed <- concurrently (\(_, _, text) -> parseText text) files
+  let linted = inParallel [lintParsed lints text <$> p | ((lints, _, text), p) <- zip files parsed]
+  done <- if fixing then fixRounds [lints | (lints, _, _) <- files] 100 linted else pure linted
+  pure [first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) l | ((_, path, _), l) <- zip files done]
   where
-    lintParsed text parsed = Linted text (lintTree checks parsed) 0 Nothing
+    lintParsed lints text parsed = Linted text (lintTree lints parsed) 0 Nothing
 
--- | Rounds of fixes for the files, until no fixable idea is left. Each applies every fix that
+-- | Rounds of fixes for the files, with what to look for in each, until no fixable idea is left. Each applies every fix that
 -- doesn't overlap another, then lints again, as a fix can make another fixable (removing the
 -- last inherit of a let leaves an empty let) and fixes that overlapped get fixed against the new text.
-fixRounds :: [Check] -> Int -> [Either Text Linted] -> IO [Either Text Linted]
-fixRounds checks rounds files
+fixRounds :: [Lints] -> Int -> [Either Text Linted] -> IO [Either Text Linted]
+fixRounds lints rounds files
   | all (either (const True) finished) files = pure files
   -- Only fixes that keep making new work get here, which is a bug in a check.
   | rounds <= 0 = pure (map (fmap (\l -> if finished l then l else l{problem = Just "Gave up: fixes keep producing more fixes"})) files)
   | otherwise = do
       next <- concurrently (traverse fixRound) files
-      fixRounds checks (rounds - 1) (inParallel (map (fmap relint) next))
+      fixRounds lints (rounds - 1) (inParallel (zipWith (fmap . relint) lints next))
   where
     finished l = isJust l.problem || not (any fixable l.ideas)
     fixRound l = if finished l then pure (Left l) else firstThatParses l (attempts l.text l.ideas)
@@ -126,7 +173,7 @@ fixRounds checks rounds files
           Left err
             | null rest -> pure (Left l{problem = Just ("Fixing would make the file fail to parse: " <> err)})
             | otherwise -> firstThatParses l rest
-    relint = either id (\(l, parsed) -> l{ideas = lintTree checks parsed})
+    relint fileLints = either id (\(l, parsed) -> l{ideas = lintTree fileLints parsed})
 
 inParallel :: (NFData a) => [a] -> [a]
 inParallel = withStrategy (parList rdeepseq)
@@ -150,7 +197,7 @@ ideaJSON :: FilePath -> Idea -> Value
 ideaJSON file i =
   object
     [ "file" .= toText file
-    , "severity" .= severity i
+    , "severity" .= (show i.severity :: Text)
     , "hint" .= i.hint
     , "startLine" .= i.begin.line
     , "startColumn" .= i.begin.column

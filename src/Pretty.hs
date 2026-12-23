@@ -26,7 +26,7 @@ ideaPretty color file i =
   T.unlines
     $ [ sgr color bold (toText file <> ":" <> range <> ":")
           <> " "
-          <> sgr color (if severity i == "Error" then red else yellow) (severity i <> ": " <> i.hint)
+          <> sgr color (if i.severity == Error then red else yellow) (show i.severity <> ": " <> i.hint)
           <> (if fixable i then sgr color green " (fixable)" else "")
       , i.why
       , "Found:"

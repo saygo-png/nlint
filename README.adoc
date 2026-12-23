@@ -26,6 +26,9 @@ nlint --fix FILE...          # fix what can be fixed in place, print what is lef
 nlint --fix --stdout FILE    # print the fixed file instead of writing it
 nlint --nixpkgs FILE...      # also run the checks for nixpkgs and NixOS modules
 nlint --nixvim FILE...       # also run the checks for nixvim configurations
+nlint --ignore CHECK FILE... # leave out a check
+nlint --hint CONFIG FILE...  # use this config file instead of .nlint.yaml
+nlint --default FILE...      # print a config file that ignores what the files have ideas for
 ----
 
 A directory stands for every `.nix` file under it, hidden ones and symlinked directories left out.
@@ -33,6 +36,48 @@ A directory stands for every `.nix` file under it, hidden ones and symlinked dir
 Exits with 1 when an idea is left or a file fails to parse.
 With `--json` the ideas are on one line; pipe them to `jq` to read them.
 Lines and columns count from 1, and a column is a character.
+
+== Configuration
+
+A `.nlint.yaml` says which checks run, and works like hlint's `.hlint.yaml`.
+The first one in the current directory or the directories above it is used.
+Without one that's the global config, `nlint/config.yaml` in `$XDG_CONFIG_HOME` (`~/.config` if unset),
+or else in one of the `$XDG_CONFIG_DIRS` (`/etc/xdg` if unset).
+Only one of them is read, so a repository's config replaces the global one instead of adding to it.
+`--hint FILE` uses that file instead, and can be given more than once.
+
+`nlint --default . > .nlint.yaml` writes one to start from, with examples, which ignores the checks that have ideas now.
+
+[source,yaml]
+----
+# Command line arguments, which go before the ones nlint is run with
+- arguments: [--json]
+
+# Turn on the checks of --nixpkgs or --nixvim
+- group: {name: nixpkgs, enabled: true}
+
+# Ignore checks, everywhere or only within some files and directories
+- ignore: {name: etaReduce}
+- ignore: {name: [unusedArg, emptyPattern], within: [tests, "**/generated.nix"]}
+- ignore: {within: vendor}
+
+# Change how severe a check is: hint (or suggest), warn or error
+- error: {name: unusedLetBind}
+----
+
+Later settings override earlier ones, so this only runs the checks you pick:
+
+[source,yaml]
+----
+- ignore: {}
+- warn: {name: [unusedLetBind, uselessParens]}
+----
+
+* The names are those of the tables below. Ignored checks don't fix anything either.
+* Naming a check turns it on without its group. A setting without a `name` is for every check that's on.
+* Where hlint's `within` takes modules, this one takes paths, of files or directories. `*` is any part of a name and `**` any directories.
+  They're relative to the directory of the `.nlint.yaml`, and to the current directory for the global config and `--hint`.
+* Any idea makes nlint exit with 1, however severe it is.
 
 == Checks
 
@@ -75,10 +120,10 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`mergeInherits` |`inherit (lib) a; inherit (lib) b;` is `inherit (lib) a b;` |yes, if next to each other
 |`boolIf` |`if c then true else false` is `c`, and `!c` the other way round |no, a `c` that isn't a bool
 |`impureFetch` |`fetchTarball url` without a hash, `fetchGit` without a `rev`, `import <nixpkgs>` |no
-|`nixError` |What Nix rejects though nixon parses it, like a duplicate attribute (severity `Error`) |no
+|`nixError` |What Nix rejects though nixon parses it, like a duplicate attribute (severity `Error` by default) |no
 |===
 
-With `--nixpkgs`, for nixpkgs and NixOS modules.
+With `--nixpkgs` or the `nixpkgs` group, for nixpkgs and NixOS modules.
 They know nixpkgs' names, like `lib.optional` and `mkOption`, so elsewhere they could be wrong.
 
 [cols="1,3,2"]
@@ -97,7 +142,7 @@ They know nixpkgs' names, like `lib.optional` and `mkOption`, so elsewhere they 
 |`optionWithoutType` |`mkOption { ... }` without a `type` or `description` |no
 |===
 
-With `--nixvim`, for nixvim configurations only.
+With `--nixvim` or the `nixvim` group, for nixvim configurations only.
 Elsewhere they'd break things, like NixOS modules, where `settings.x = null` means something.
 
 [cols="1,3,2"]

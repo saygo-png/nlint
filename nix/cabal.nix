@@ -1,7 +1,7 @@
 { mkDerivation, array, base, bytestring, containers, directory
-, filepath, lib, microaeson, nixon_ffi, optparse-applicative
-, parallel, relude, tasty, tasty-bench, tasty-golden, tasty-hunit
-, tasty-quickcheck, text
+, filepath, filepattern, HsYAML, lib, microaeson, nixon_ffi
+, optparse-applicative, parallel, relude, tasty, tasty-bench
+, tasty-golden, tasty-hunit, tasty-quickcheck, temporary, text
 }:
 mkDerivation {
   pname = "nlint";
@@ -10,15 +10,16 @@ mkDerivation {
   isLibrary = true;
   isExecutable = true;
   libraryHaskellDepends = [
-    array base bytestring containers microaeson parallel relude text
+    array base bytestring containers directory filepath filepattern
+    HsYAML microaeson parallel relude text
   ];
   librarySystemDepends = [ nixon_ffi ];
   executableHaskellDepends = [
     base directory filepath optparse-applicative relude
   ];
   testHaskellDepends = [
-    filepath relude tasty tasty-golden tasty-hunit tasty-quickcheck
-    text
+    directory filepath relude tasty tasty-golden tasty-hunit
+    tasty-quickcheck temporary text
   ];
   benchmarkHaskellDepends = [ relude tasty tasty-bench ];
   description = "Linter for Nix files";

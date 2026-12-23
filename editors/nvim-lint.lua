@@ -4,6 +4,7 @@
 function(output, bufnr)
   local severities = {
     error = vim.diagnostic.severity.ERROR,
+    warning = vim.diagnostic.severity.WARN,
     hint = vim.diagnostic.severity.HINT,
   }
   -- nlint counts columns in characters from 1, Neovim in bytes from 0.

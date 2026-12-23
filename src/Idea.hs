@@ -1,7 +1,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 
 -- | What checks find, and the edits that fix it.
-module Idea (Idea (..), Edit (..), Pos (..), fixable, severity) where
+module Idea (Idea (..), Severity (..), Edit (..), Pos (..), fixable) where
 
 import Relude
 
@@ -16,10 +16,23 @@ data Pos = Pos {line :: Int, column :: Int}
   deriving stock (Show, Eq, Ord, Generic)
   deriving anyclass (NFData)
 
+-- | How severe an idea is.
+data Severity
+  = -- | It isn't looked for.
+    Ignore
+  | -- | Advice, which is what checks find unless the config says otherwise.
+    Hint
+  | Warning
+  | -- | What Nix rejects, and what the config says is one.
+    Error
+  deriving stock (Show, Eq, Ord, Generic)
+  deriving anyclass (NFData)
+
 -- | Something a check found, with a suggestion and maybe a fix.
 data Idea = Idea
   { hint :: Text
   -- ^ The name of the check that found it, e.g. @\"negatedBool\"@.
+  , severity :: Severity
   , begin :: Pos
   -- ^ Where it starts.
   , end :: Pos
@@ -39,7 +52,3 @@ data Idea = Idea
 -- | Whether --fix can fix it.
 fixable :: Idea -> Bool
 fixable = not . null . (.edits)
-
--- | @\"Error\"@ for what Nix rejects, which nixError finds; the rest is advice, a @\"Hint\"@.
-severity :: Idea -> Text
-severity i = if i.hint == "nixError" then "Error" else "Hint"
