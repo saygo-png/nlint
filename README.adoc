@@ -92,7 +92,7 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`emptyLet` |`let in x` is `x` |yes, keeps comments
 |`emptyInherit` |`inherit (x);` does nothing |yes
 |`globalBuiltins` |`builtins.map` is `map` |unless the name is bound in the file
-|`unusedLetBind` |`let x = 1; in 2` |yes
+|`unusedLetBind` |`let x = 1; in 2`, `let inherit (x) a; in 2` |yes
 |`unusedArg` |`x: 1`, `{ x, ... }: 1`, `args@{ ... }: 1` |yes, but not formals without `...`
 |`unneededRec` |`rec { a = 1; }` |yes
 |`listLiteralConcat` |`[ a ] ++ [ b ]` is `[ a b ]` |yes
@@ -115,7 +115,7 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`repeatedKeys` |`{ a.x = 1; a.y = 2; a.z = 3; }` could set `a` once |no
 |`unquotedUri` |`github:a/b` is `"github:a/b"` (RFC 45) |yes
 |`uselessHasAttr` |`if x ? a then x.a else y` is `x.a or y` |yes
-|`uselessParens` |`f (x)`, `a = (f x);`, `if (a == b) then (f x) else y`, `x: (f x)`, `(f x) y` and the like |yes
+|`uselessParens` |`f (x)`, `a = (f x);` in sets and lets, `if (a == b) then (f x) else y`, `x: (f x)`, `(f x) y` and the like |yes
 |`uselessWith` |`with lib; 1` is `1`, as nothing in the body could come from the `with` |yes, keeps comments
 |`mergeInherits` |`inherit (lib) a; inherit (lib) b;` is `inherit (lib) a b;` |yes, if next to each other
 |`boolIf` |`if c then true else false` is `c`, `if c then true else x` is `c \|\| x`, `if c then x else false` is `c && x`, and likewise with `!c` |if what's left is sure to be a bool

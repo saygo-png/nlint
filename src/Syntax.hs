@@ -121,8 +121,8 @@ type role BindingF representational
 -- | A binding with the expressions @e@ in it.
 data BindingF e
   = NamedVar [KeyF e] e Range
-  | -- | @inherit (scope) names;@
-    Inherit (Maybe e) [Text] Range
+  | -- | @inherit (scope) names;@, with where each name is.
+    Inherit (Maybe e) [(Text, Range)] Range
   deriving stock (Foldable)
 
 -- | A part of an attribute path: a plain name, or a string or @${...}@.
@@ -403,7 +403,7 @@ bindingNames :: [Binding] -> Set Text
 bindingNames = foldMap $ \case
   NamedVar (StaticKey k : _) _ _ -> one k
   NamedVar{} -> mempty
-  Inherit _ inherited _ -> Set.fromList inherited
+  Inherit _ inherited _ -> Set.fromList (map fst inherited)
 
 -- | The names the parameters of a function bind.
 paramNames :: Params -> Set Text
@@ -467,4 +467,4 @@ usedByBindings = foldMap (foldMap freeVars)
 
 -- | The names @inherit name;@ takes from outside the bindings.
 plainInherits :: [Binding] -> Set Text
-plainInherits bindings = Set.fromList [name | Inherit Nothing names _ <- bindings, name <- names]
+plainInherits bindings = Set.fromList [name | Inherit Nothing names _ <- bindings, (name, _) <- names]

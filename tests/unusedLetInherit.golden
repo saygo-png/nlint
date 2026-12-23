@@ -1,0 +1,40 @@
+2:13-2:27 unusedLetBind "inherit (x) a;" -> "" (fix)
+3:27-3:28 unusedLetBind "a" -> "" (fix)
+4:28-4:29 unusedLetBind "b" -> "" (fix)
+5:30-5:31 unusedLetBind "b" -> "" (fix)
+6:31-6:32 unusedLetBind "a" -> "" (fix)
+6:33-6:34 unusedLetBind "b" -> "" (fix)
+6:35-6:36 unusedLetBind "c" -> "" (fix)
+7:18-7:28 unusedLetBind "inherit x;" -> "" (fix)
+9:5-18:9 mergeInherits "inherit (x)\n      a\n      b # About b.\n      c\n      ;\n    inherit (x) d\n      # About e.\n      e;\n    inherit (x) f\n      g;" -> "inherit (x)\n      a\n      b # About b.\n      c\n      d\n      e\n      f\n      g\n      ;\n    \n    " (fix)
+11:7-11:8 unusedLetBind "b" -> "" (fix)
+12:7-12:8 unusedLetBind "c" -> "" (fix)
+16:7-16:8 unusedLetBind "e" -> "" (fix)
+18:7-18:8 unusedLetBind "g" -> "" (fix)
+27:32-27:33 unusedLetBind "b" -> "" (fix)
+27:34-27:39 unusedLetBind "\"c-d\"" -> "" (fix)
+--- fixed
+x: {
+  one = let b = 1; in b;
+  first = let inherit (x) b; in b;
+  last = let inherit (x) a; in a;
+  middle = let inherit (x) a c; in [ a c ];
+  allOfThem = let d = 1; in d;
+  unscoped = let y = 1; in y;
+  lines = let
+    inherit (x)
+      a
+      # About b.
+      d
+      f
+      ;
+  in [ a d f ];
+  usedByOther = let
+    inherit (x) a b;
+    c = a;
+    inherit (b) d;
+  in [ c d ];
+  # The b needs the lib.
+  usedByScope = let inherit (lib) lib b; in b;
+  quoted = let inherit (x) "a"; in a;
+}

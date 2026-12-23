@@ -1,0 +1,13 @@
+7:5-8:26 mergeInherits "inherit (x) a;\n    inherit (x) \"b-c\" or;" -> "inherit (x) a \"b-c\" or;\n    " (fix)
+--- fixed
+x: {
+  # Not empty, though the names are quoted.
+  a = { inherit (x) "foo"; };
+  b = { inherit (x) "q-r" s; };
+  # Merged, they stay quoted.
+  c = {
+    inherit (x) a "b-c" or;
+  };
+  # Uses the function's argument.
+  d = y: { inherit "y"; };
+}

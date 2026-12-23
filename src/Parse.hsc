@@ -74,7 +74,7 @@ expr d i = case (kind d i, exprs d cs) of
   (KString, _) -> mk (NStr plain parts)
     where
       parts = interpolated d cs
-      plain = if null parts then Just (foldMap (textOf d) (ofKind d KStringFragment cs)) else Nothing
+      plain = if null parts then Just (stringText d i) else Nothing
   (KList, items) -> mk (NList items)
   (KAttributeSet, _) -> mk (NSet (not (null (ofKind d KRecKeyword cs))) (bindings d cs))
   (KLegacyLet, _) -> mk (NLegacyLet (bindings d cs))
@@ -101,6 +101,10 @@ operator d cs = maybe "" (textOf d) (find ((< KRoot) . kind d) (solid d cs))
 interpolated :: Doc -> [Int] -> [Expr]
 interpolated d cs = foldMap (exprs d . children d) (ofKind d KInterpolation cs)
 
+-- | The text of a string, without what's interpolated.
+stringText :: Doc -> Int -> Text
+stringText d = foldMap (textOf d) . ofKind d KStringFragment . children d
+
 keys :: Doc -> Int -> [Key]
 keys d path = mapMaybe key (solid d (children d path))
   where
@@ -119,10 +123,20 @@ bindings d = mapMaybe binding
       , [value] <- exprs d cs =
           Just (NamedVar (keys d path) value (tight d c))
       | kind d c == KInherit =
-          Just (Inherit (listToMaybe (exprs d cs)) (map (textOf d) (ofKind d KIdentifier cs)) (tight d c))
+          -- Quoted names are expressions too, so the scope is looked for in the parentheses.
+          let (scope, names) = case break ((== KRightParen) . kind d) cs of
+                (inParens, _ : afterParens) -> (listToMaybe (exprs d inParens), afterParens)
+                (_, []) -> (Nothing, cs)
+           in Just (Inherit scope (mapMaybe inheritedName names) (tight d c))
       | otherwise = Nothing
       where
         cs = children d c
+    inheritedName c
+      | kind d c == KIdentifier || kind d c == KOrKeyword = Just (textOf d c, tight d c)
+      | kind d c == KString = Just (stringText d c, tight d c)
+      -- Only a string can be in it.
+      | kind d c == KInterpolation = Just (foldMap (stringText d) (ofKind d KString (children d c)), tight d c)
+      | otherwise = Nothing
 
 -- | The parameters of a lambda, before its @:@.
 params :: Doc -> [Int] -> Maybe Params
@@ -164,7 +178,7 @@ formals d items = [formal f prev next | (prev, f, next) <- zip3 (Nothing : map J
         cs = children d f
 
 -- The kinds parsing looks at, from nixon.h's NIXON_SYNTAX_ constants.
-pattern KIdentifier, KUri, KSearchPath, KOrKeyword, KRecKeyword, KComma, KColon, KEllipsis, KStringFragment :: Kind
+pattern KIdentifier, KUri, KSearchPath, KOrKeyword, KRecKeyword, KComma, KColon, KEllipsis, KRightParen, KStringFragment :: Kind
 pattern KIdentifier = #{const NIXON_SYNTAX_IDENTIFIER}
 pattern KStringFragment = #{const NIXON_SYNTAX_STRING_FRAGMENT}
 pattern KUri = #{const NIXON_SYNTAX_URI}
@@ -174,6 +188,7 @@ pattern KOrKeyword = #{const NIXON_SYNTAX_OR_KEYWORD}
 pattern KComma = #{const NIXON_SYNTAX_COMMA}
 pattern KColon = #{const NIXON_SYNTAX_COLON}
 pattern KEllipsis = #{const NIXON_SYNTAX_ELLIPSIS}
+pattern KRightParen = #{const NIXON_SYNTAX_RIGHT_PAREN}
 
 pattern KRoot, KErrorNode, KLiteral, KString, KInterpolation, KPathExpression, KParenthesized, KList, KAttributeSet :: Kind
 pattern KRoot = #{const NIXON_SYNTAX_ROOT}

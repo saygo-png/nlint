@@ -99,15 +99,22 @@ alwaysInScope =
     $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
       \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
 
--- | @let x = 1; in 2@.
+-- | @let x = 1; in 2@ and @let inherit (x) a; in 2@.
 unusedLetBind :: Check
 unusedLetBind = Check "unusedLetBind" $ \case
   Let bindings body -> do
     let usedByBody = uses body
     forEach (withOthers (\b -> usedByBindings [b] <> bindingNames [b]) bindings) $ \(binding, inOthers) -> do
-      Bind [name] _ <- pure binding
-      guard (not (usedByBody name) && not (inOthers name))
-      delete binding (code name <> " is never used")
+      let unused name = not (usedByBody name) && not (inOthers name)
+          why name = code name <> " is never used"
+      case binding of
+        Bind [name] _ | unused name -> delete binding (why name)
+        Inherit _ [(name, _)] _ | unused name -> delete binding (why name)
+        Inherit _ names _ -> forEach names $ \(name, place) -> do
+          -- The other names could need it for their scope.
+          guard (unused name && name `Set.notMember` usedByBindings [binding])
+          delete place (why name)
+        _ -> pass
   _ -> pass
 
 -- | @x: 1@, @{ x }: 1@ and @args\@{ ... }: 1@.
@@ -341,18 +348,20 @@ uselessHasAttr = Check "uselessHasAttr" $ \case
     replace e (selected <> " or " <> fallbackCode) ("This is what " <> code "or" <> " is for")
   _ -> pass
 
--- | @f (x)@, @a = (f x);@, @let in (f x)@, @if (a == b) then (f x) else y@, @x: (f x)@,
+-- | @f (x)@, @a = (f x);@, @let a = (f x); in (f x)@, @if (a == b) then (f x) else y@, @x: (f x)@,
 -- @with (f x); y@ and @(f x) y@.
 uselessParens :: Check
 uselessParens = Check "uselessParens" $ \e -> do
   let atoms = filter isAtom (children e)
-      delimited = case e of
-        Let _ body -> [body]
-        If c yes no -> [c, yes, no]
-        With scope body -> [scope, body]
-        Expr{node = NAbs _ body} -> [body]
-        App f@(App _ _) _ -> [f]
-        _ -> [value | NamedVar _ value _ <- bindingsOf e]
+      values = [value | NamedVar _ value _ <- bindingsOf e]
+      delimited =
+        values <> case e of
+          Let _ body -> [body]
+          If c yes no -> [c, yes, no]
+          With scope body -> [scope, body]
+          Expr{node = NAbs _ body} -> [body]
+          App f@(App _ _) _ -> [f]
+          _ -> []
   -- An atom can be delimited too, which gives the same idea twice, and only one is kept.
   forEach (atoms <> delimited) $ \x -> do
     guard (hasParens x)
@@ -382,7 +391,8 @@ mergeInherits = Check "mergeInherits" $ \e -> do
           afterNames = r.begin + byteLength (T.dropWhileEnd isSpace (T.dropEnd 1 written))
           indent = T.takeWhile isSpace (T.drop 1 (snd (T.breakOn "\n" written)))
           separator = if "\n" `T.isInfixOf` written then "\n" <> indent else " "
-          names = [name | Just (_, Inherit _ inherited _) <- rest, name <- inherited]
+      -- As written, as some may be quoted.
+      names <- traverse sourceOf [place | Just (_, Inherit _ inherited _) <- rest, (_, place) <- inherited]
       suggest kept "One inherit can take all of these" (Range afterNames afterNames `becomes` foldMap (separator <>) names : [remove b | Just (_, b) <- rest])
     _ -> pass
 

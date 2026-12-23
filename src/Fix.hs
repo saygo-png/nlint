@@ -45,12 +45,13 @@ tidyIdea txt i = if overlapping tidied then i else i{edits = tidied}
     -- Deleting two things a space apart would take the space twice.
     overlapping edits = let sorted = sortOn (.begin) edits in or (zipWith (\a b -> a.end > b.begin) sorted (drop 1 sorted))
 
--- | Deleting something should not leave a blank line or a double space behind.
+-- | Deleting something should not leave a blank line, a double space or a space before a @;@ behind.
 tidyDeletion :: Text -> Edit -> Edit
 tidyDeletion txt e
   | not (T.null e.replacement) = e
   | ownLine = Edit lineStart (min (byteLength txt) (lineEnd + 1)) e.replacement
   | T.all isHorizontal rest = Edit (e.begin - byteLength (T.takeWhileEnd isHorizontal before)) lineEnd e.replacement
+  | ";" `T.isPrefixOf` after && not afterLineComment = Edit (e.begin - byteLength (T.takeWhileEnd isSpace before)) e.end e.replacement
   | precededBySpace = Edit e.begin (e.end + byteLength (T.takeWhile isHorizontal after)) e.replacement
   | otherwise = e
   where
@@ -63,4 +64,6 @@ tidyDeletion txt e
     lineEnd = e.end + byteLength rest
     ownLine = (T.null (T.dropWhileEnd isHorizontal before) || T.isSuffixOf "\n" (T.dropWhileEnd isHorizontal before)) && T.all isSpace rest
     precededBySpace = T.null before || maybe False (isSpace . snd) (T.unsnoc before)
+    -- Joining the lines would put the ; in the comment. A string with a # counts as one too, which only leaves the space.
+    afterLineComment = "\n" `T.isInfixOf` T.takeWhileEnd isSpace before && "#" `T.isInfixOf` T.takeWhileEnd (/= '\n') (T.dropWhileEnd isSpace before)
     isHorizontal c = c == ' ' || c == '\t'
