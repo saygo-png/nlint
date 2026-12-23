@@ -1,26 +1,21 @@
 -- | The ideas printed for people to read, in the style of hlint, with colors
 -- made from plain ANSI escape codes.
-module Pretty (ideasPretty) where
+module Pretty (ideaPretty, summaryPretty) where
 
 import Data.Text qualified as T
 import Idea
 import Relude
 
--- | The ideas of the files for people to read: each with where it is, the check,
--- why, and the code before and after, then how many there are. In color if asked.
-ideasPretty :: Bool -> [(FilePath, Idea)] -> Text
-ideasPretty _ [] = "No ideas\n"
-ideasPretty color ideas = T.unlines (map (uncurry (ideaPretty color)) ideas) <> summary
-  where
-    count = length ideas
-    fixes = length (filter (fixable . snd) ideas)
-    summary =
-      sgr color bold (plural count "idea")
-        <> (if fixes > 0 then ", " <> sgr color green (show fixes <> " fixable with --fix") else "")
-        <> "\n"
-    plural n word = show n <> " " <> word <> (if n == 1 then "" else "s")
+-- | How many ideas there are, given how many there are and how many of them can be fixed. In color if asked.
+summaryPretty :: Bool -> Int -> Int -> Text
+summaryPretty _ 0 _ = "No ideas\n"
+summaryPretty color count fixes =
+  sgr color bold (show count <> (if count == 1 then " idea" else " ideas"))
+    <> (if fixes > 0 then ", " <> sgr color green (show fixes <> " fixable with --fix") else "")
+    <> "\n"
 
--- | An idea in a file, in the style of hlint.
+-- | An idea in a file for people to read, in the style of hlint: where it is, the check,
+-- why, and the code before and after. In color if asked.
 ideaPretty :: Bool -> FilePath -> Idea -> Text
 ideaPretty color file i =
   T.unlines

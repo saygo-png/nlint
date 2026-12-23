@@ -1,4 +1,6 @@
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RoleAnnotations #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | What checks are written with. A check looks at one node of a file at a time
 -- and suggests changes to it. A failed match or 'guard' just means no idea.
@@ -58,10 +60,12 @@ module Check (
   runChecks,
 ) where
 
+import Control.Monad (ap, liftM)
 import Data.Char (isSpace)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Fix (applyEdits)
+import GHC.Exts (oneShot)
 import Idea
 import Relude hiding (universe)
 import Source
@@ -77,18 +81,50 @@ data Check = Check
 
 type role Lint nominal
 
--- | What checks run in. It reads the file and collects ideas,
+-- | What checks run in. It reads the file and collects ideas, the last one first,
 -- and failing, with a failed match or 'guard', means no idea.
-newtype Lint a = Lint (ReaderT Env (MaybeT (State [Idea])) a)
-  deriving newtype (Functor, Applicative, Monad, Alternative, MonadFail)
+--
+-- It's a @ReaderT Env (MaybeT (State [Idea]))@, written out: every check runs on every node,
+-- mostly to fail or pass right away, which this does without allocating.
+newtype Lint a = MkLint (Env -> [Idea] -> (# Maybe a, [Idea] #))
+
+-- | The function of a 'Lint'. Made with it, GHC knows that it's called with everything at once.
+pattern Lint :: (Env -> [Idea] -> (# Maybe a, [Idea] #)) -> Lint a
+pattern Lint f <- MkLint f
+  where
+    Lint f = MkLint (oneShot (\env -> oneShot (\ideas -> f env ideas)))
+
+{-# COMPLETE Lint #-}
+
+instance Functor Lint where
+  fmap = liftM
+
+instance Applicative Lint where
+  pure a = Lint $ \_ ideas -> (# Just a, ideas #)
+  (<*>) = ap
+
+instance Monad Lint where
+  Lint m >>= f = Lint $ \env ideas -> case m env ideas of
+    (# Just a, ideas' #) -> let Lint next = f a in next env ideas'
+    (# Nothing, ideas' #) -> (# Nothing, ideas' #)
+
+-- | The first that doesn't fail. Ideas from before a failure are kept.
+instance Alternative Lint where
+  empty = Lint $ \_ ideas -> (# Nothing, ideas #)
+  Lint a <|> Lint b = Lint $ \env ideas -> case a env ideas of
+    (# Nothing, ideas' #) -> b env ideas'
+    found -> found
+
+instance MonadFail Lint where
+  fail _ = empty
+
+-- | Something about the file or the node being visited.
+asking :: (Env -> a) -> Lint a
+asking f = Lint $ \env ideas -> (# Just (f env), ideas #)
 
 -- | What a check runs with.
 data Env = Env
   { context :: Context
-  , check :: Text
-  -- ^ The name of the check.
-  , severity :: Severity
-  -- ^ How severe its ideas are.
   , fixing :: Bool
   -- ^ Whether its ideas get their fixes, see 'fixOnlyIf'.
   , limit :: Precedence
@@ -118,11 +154,13 @@ context source ast =
 
 -- | The ideas of the checks about one node, from 'placed', as severe as given with each check.
 runChecks :: Context -> [(Check, Severity)] -> (Precedence, Expr) -> [Idea]
-runChecks ctx checks (limit, e) = concatMap run checks
+runChecks ctx checks (limit, e) = foldr run [] checks
   where
-    run (c, severity) =
-      let Lint m = attempt (c.visit e)
-       in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, severity, fixing = True, limit})) [])
+    env = Env{context = ctx, fixing = True, limit}
+    run (c, severity) rest =
+      let Lint m = c.visit e
+       in case m env [] of
+            (# _, ideas #) -> foldl' (\later i -> i{hint = c.name, severity} : later) rest ideas
 
 -- | Runs the action, and carries on if it fails.
 attempt :: Lint () -> Lint ()
@@ -165,7 +203,7 @@ replace target new why = suggest target why [target `becomes` new]
 -- > !builtins.elem x [ y ]   -->   !(x == y)
 rewrite :: Expr -> [Range] -> Precedence -> Text -> Text -> Lint ()
 rewrite e kept binds new why = do
-  limit <- Lint (asks (.limit))
+  limit <- asking (.limit)
   src <- askSource
   let ranges = sortOn (.begin) kept
       between = zipWith (slice src) (e.range.begin : map (.end) ranges) (map (.begin) ranges <> [e.range.end])
@@ -207,7 +245,7 @@ report target why = attempt $ do
 -- > builtins.map          -->   map
 -- > map: builtins.map     -->   map: builtins.map, only reported
 fixOnlyIf :: Bool -> Lint a -> Lint a
-fixOnlyIf ok (Lint m) = Lint (local (\env -> env{fixing = env.fixing && ok}) m)
+fixOnlyIf ok (Lint m) = Lint $ \env -> m env{fixing = env.fixing && ok}
 
 -- | Only reports the ideas inside.
 --
@@ -218,15 +256,16 @@ withoutFix = fixOnlyIf False
 -- | Adds an idea about the range, with its edits if it has any.
 emit :: Range -> Text -> Maybe [Edit] -> Lint ()
 emit target why edits = do
-  env <- Lint ask
+  env <- asking id
   let src = env.context.source
       -- From and to cover what the edits touch, even past the target.
       r = foldl' (\acc e -> Range (min acc.begin e.begin) (max acc.end e.end)) target (fold edits)
       local' e = Edit (e.begin - r.begin) (e.end - r.begin) e.replacement
   let idea =
         Idea
-          { hint = env.check
-          , severity = env.severity
+          { -- 'runChecks' knows which check it is.
+            hint = ""
+          , severity = Hint
           , begin = position src r.begin
           , end = position src r.end
           , from = slice src r.begin r.end
@@ -234,7 +273,7 @@ emit target why edits = do
           , why
           , edits = if env.fixing then filter (not . noop) (fold edits) else []
           }
-  Lint (lift (lift (modify' (idea :))))
+  Lint $ \_ ideas -> (# Just (), idea : ideas #)
   where
     -- A fix that changes nothing would be applied forever.
     noop e = e.begin == e.end && T.null e.replacement
@@ -446,19 +485,19 @@ parameters lambda = do
 --
 -- > isBound "map"  -- True in map: builtins.map
 isBound :: Text -> Lint Bool
-isBound name = Lint (asks (Set.member name . (.context.bound)))
+isBound name = asking (Set.member name . (.context.bound))
 
 -- | Whether a binding anywhere in the file defines the name, in a set too.
 --
 -- > isDefined "optional"  -- True in nixpkgs' lib/lists.nix, which defines it
 isDefined :: Text -> Lint Bool
-isDefined name = Lint (asks (Set.member name . (.context.defined)))
+isDefined name = asking (Set.member name . (.context.defined))
 
 -- | Whether the node is the file's expression.
 --
 -- > isRoot e  -- True for the { ... } of _: { ... }, if that's the whole file
 isRoot :: Expr -> Lint Bool
-isRoot e = Lint (asks ((== e.range) . (.context.root)))
+isRoot e = asking ((== e.range) . (.context.root))
 
 -- | Whether the node is written in parentheses.
 --
@@ -478,7 +517,7 @@ sourceOf target = do
 
 -- | The text of the file.
 askSource :: Lint Source
-askSource = Lint (asks (.context.source))
+askSource = asking (.context.source)
 
 -- * Helpers
 

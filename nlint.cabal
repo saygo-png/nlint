@@ -85,6 +85,8 @@ executable nlint
 
   build-depends:
     base,
+    bytestring,
+    containers,
     directory,
     filepath,
     nlint,

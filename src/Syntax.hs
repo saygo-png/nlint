@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RoleAnnotations #-}
 
@@ -79,6 +80,8 @@ data Expr = Expr
   -- ^ With the parentheses around it.
   , node :: Node Expr
   }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 type role Node representational
 
@@ -111,7 +114,8 @@ data Node e
     NBinary Text e e
   | -- | @assert@, and broken parts of the file.
     NOther [e]
-  deriving stock (Foldable)
+  deriving stock (Foldable, Generic)
+  deriving anyclass (NFData)
 
 -- | A binding with its place, @;@ included.
 type Binding = BindingF Expr
@@ -123,7 +127,8 @@ data BindingF e
   = NamedVar [KeyF e] e Range
   | -- | @inherit (scope) names;@, with where each name is.
     Inherit (Maybe e) [(Text, Range)] Range
-  deriving stock (Foldable)
+  deriving stock (Foldable, Generic)
+  deriving anyclass (NFData)
 
 -- | A part of an attribute path: a plain name, or a string or @${...}@.
 type Key = KeyF Expr
@@ -132,7 +137,8 @@ type role KeyF representational
 
 -- | A part of an attribute path with the expressions @e@ in it.
 data KeyF e = StaticKey Text | DynamicKey [e]
-  deriving stock (Foldable)
+  deriving stock (Foldable, Generic)
+  deriving anyclass (NFData)
 
 -- | The parameters of a function.
 type Params = ParamsF Expr
@@ -145,7 +151,8 @@ data ParamsF e
     Param Text
   | -- | @{ formals, ... }\@args:@
     ParamSet (SetParamsF e)
-  deriving stock (Foldable)
+  deriving stock (Foldable, Generic)
+  deriving anyclass (NFData)
 
 type role SetParamsF representational
 
@@ -158,7 +165,8 @@ data SetParamsF e = SetParams
   , whole :: Range
   -- ^ All the parameters, without the @:@.
   }
-  deriving stock (Foldable)
+  deriving stock (Foldable, Generic)
+  deriving anyclass (NFData)
 
 -- | A formal of a set pattern, like @b ? 1@.
 type Formal = FormalF Expr
@@ -172,7 +180,8 @@ data FormalF e = Formal
   , removal :: Range
   -- ^ What to remove to remove it: it, its default and a comma.
   }
-  deriving stock (Foldable)
+  deriving stock (Foldable, Generic)
+  deriving anyclass (NFData)
 
 -- | A variable, @x@.
 pattern Sym :: Text -> Expr

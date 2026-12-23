@@ -1,20 +1,23 @@
 {-# LANGUAGE ApplicativeDo #-}
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE QuasiQuotes #-}
 
 -- | The nlint command: all the reading, writing and printing.
 module Main (main) where
 
 import Config
+import Data.ByteString qualified as B
 import Data.Map.Strict qualified as Map
 import Data.Text.IO qualified as T
 import GHC.Clock (getMonotonicTime)
-import Idea (Idea (..), Severity (Ignore))
+import Idea (Idea (..), Severity (Ignore), fixable)
 import Lint
 import Options.Applicative
-import Pretty (ideasPretty)
+import Pretty (ideaPretty, summaryPretty)
 import Relude hiding (fix)
-import System.Directory (doesDirectoryExist, listDirectory, pathIsSymbolicLink)
-import System.FilePath (takeExtension, takeFileName, (</>))
+import System.Directory.OsPath (doesDirectoryExist, listDirectory, pathIsSymbolicLink)
 import System.IO (hIsTerminalDevice, hSetEncoding, utf8)
+import System.OsPath (OsPath, decodeFS, encodeFS, osp, takeExtension, unpack, unsafeFromChar, (</>))
 
 data Options = Options
   { fix :: Bool
@@ -27,6 +30,21 @@ data Options = Options
   , toDefault :: Bool
   , files :: [FilePath]
   }
+
+-- | What's left of a linted file once its ideas are rendered.
+data Report = Report
+  { rendered :: ByteString
+  -- ^ Its ideas as they're printed.
+  , hints :: Map Text Int
+  -- ^ How many ideas each check has.
+  , fixes :: Int
+  -- ^ How many of its ideas --fix can fix.
+  , notes :: [Text]
+  , output :: Maybe Text
+  -- ^ The text to write, if there's any.
+  }
+  deriving stock (Generic)
+  deriving anyclass (NFData)
 
 -- | The command line, with its help.
 parserInfo :: ParserInfo Options
@@ -59,25 +77,27 @@ parseArguments args = handleParseResult (missing =<< execParserPure defaultPrefs
       | null opts.files && not opts.toDefault = Failure (parserFailure defaultPrefs parserInfo (ErrorMsg "Missing: PATH...") mempty)
       | otherwise = pure opts
 
--- | The path itself if it is a file, otherwise every @.nix@ file under the
--- directory, sorted. Hidden entries and symlinked directories are skipped.
-expandPath :: FilePath -> IO [FilePath]
-expandPath path =
-  doesDirectoryExist path >>= \case
-    False -> pure [path]
-    True -> do
-      entries <- sort . filter (not . isHidden) <$> listDirectory path
-      concat <$> traverse (expandEntry . (path </>)) entries
+-- | A path to lint, or to look for files to lint in.
+data Entry = File OsPath | Directory OsPath
+
+-- | The paths that are files, and in place of each directory every @.nix@ file under it,
+-- sorted. Hidden entries and symlinked directories are skipped.
+-- There can be many, and an 'OsPath' takes far less memory than a 'FilePath'.
+expandPaths :: [OsPath] -> IO [OsPath]
+expandPaths = go <=< traverse (\path -> (\isDir -> if isDir then Directory path else File path) <$> doesDirectoryExist path)
   where
-    expandEntry entry = do
-      isDir <- doesDirectoryExist entry
-      isLink <- pathIsSymbolicLink entry
-      if
-        | isDir && isLink -> pure []
-        | isDir -> expandPath entry
-        | takeExtension entry == ".nix" -> pure [entry]
-        | otherwise -> pure []
-    isHidden name = "." `isPrefixOf` takeFileName name
+    -- A level of directories at a time, so many are read at once.
+    go entries
+      | null [() | Directory _ <- entries] = pure [path | File path <- entries]
+      | otherwise = go . concat =<< concurrently expandEntry entries
+    expandEntry = \case
+      File path -> pure [File path]
+      Directory path -> mapMaybeM (entryOf . (path </>)) . sort . filter (not . isHidden) =<< listDirectory path
+    entryOf path =
+      doesDirectoryExist path >>= \case
+        True -> (\isLink -> if isLink then Nothing else Just (Directory path)) <$> pathIsSymbolicLink path
+        False -> pure (if takeExtension path == [osp|.nix|] then Just (File path) else Nothing)
+    isHidden name = listToMaybe (unpack name) == Just (unsafeFromChar '.')
 
 -- | Lints the files given on the command line.
 main :: IO ()
@@ -90,37 +110,54 @@ main = do
   (root, config) <- either (die . toString) pure =<< loadConfig given.configs
   opts <- parseArguments (map toString config.arguments <> args)
   start <- getMonotonicTime
-  paths <- concat <$> traverse expandPath opts.files
+  roots <- traverse encodeFS opts.files
+  paths <- expandPaths roots
   when (opts.toStdout && (not opts.fix || length paths /= 1)) $ die "--stdout needs --fix and exactly one file"
   let groups = [Nixpkgs | opts.nixpkgs] <> [Nixvim | opts.nixvim]
       lintsOf = lintsFor (config <> mempty{rules = [Rule Ignore opts.ignored Nothing | not (null opts.ignored)]}) groups
-  inputs <- forM paths $ \path -> do
-    lints <- lintsOf <$> relativeTo root path
-    (lints,path,) . decodeUtf8 <$> readFileBS path
-  linted <- lintFiles (opts.fix && not opts.toDefault) inputs
-  results <- forM (zip inputs linted) $ \((_, path, input), result) ->
-    case result of
-      Left err -> Nothing <$ T.hPutStrLn stderr err
-      Right file -> do
-        traverse_ (\note -> T.hPutStrLn stderr (toText path <> ": " <> note)) (notes file)
-        if
-          | opts.toStdout -> putText file.text
-          | file.text /= input -> writeFileBS path (encodeUtf8 file.text)
-          | otherwise -> pass
-        pure (Just (map (path,) file.ideas))
-  let ideas = concat (catMaybes results)
+  -- Colors only for a terminal, and not if NO_COLOR is set (https://no-color.org).
+  color <- (&&) <$> hIsTerminalDevice stdout <*> (maybe True null <$> lookupEnv "NO_COLOR")
+  let render path idea
+        | opts.toDefault || opts.toStdout = []
+        | opts.json = [toStrict (ideaJSON path idea)]
+        | otherwise = [encodeUtf8 (ideaPretty color path idea <> "\n")]
+      -- Copied, as each piece can hold on to a much larger buffer.
+      together pieces = B.copy (B.intercalate (if opts.json then "," else "") pieces)
+  -- Each file goes from reading to rendering before the next, so only a few are in memory at once.
+  results <- flip concurrently paths $ \osPath -> do
+    path <- decodeFS osPath
+    -- Resolving symlinks takes a while, so only for configs that look at paths.
+    lints <- lintsOf <$> if any (isJust . (.within)) config.rules then relativeTo root path else pure path
+    input <- decodeUtf8 <$> readFileBS path
+    linted <- lintFile (opts.fix && not opts.toDefault) lints path input
+    forM linted $ \file ->
+      evaluateNF
+        Report
+          { rendered = together (concatMap (render path) file.ideas)
+          , hints = Map.fromListWith (+) [(idea.hint, 1) | idea <- file.ideas]
+          , fixes = length (filter fixable file.ideas)
+          , notes = notes file
+          , output = if opts.toStdout || file.text /= input then Just file.text else Nothing
+          }
+  forM_ (zip paths results) $ \case
+    (_, Left err) -> T.hPutStrLn stderr err
+    (osPath, Right file) -> do
+      path <- decodeFS osPath
+      traverse_ (\note -> T.hPutStrLn stderr (toText path <> ": " <> note)) file.notes
+      traverse_ (if opts.toStdout then putText else writeFileBS path . encodeUtf8) file.output
+  let reports = rights results
+      rendered = filter (not . B.null) (map (.rendered) reports)
+      hints = Map.unionsWith (+) (map (.hints) reports)
+      count = sum hints
   if
-    | opts.toDefault -> putText (defaultYaml (Map.fromListWith (+) [(idea.hint, 1) | (_, idea) <- ideas]))
+    | opts.toDefault -> putText (defaultYaml hints)
     | opts.toStdout -> pass
-    | opts.json -> putLBSLn (ideasJSON ideas)
-    | otherwise -> do
-        -- Colors only for a terminal, and not if NO_COLOR is set (https://no-color.org).
-        color <- (&&) <$> hIsTerminalDevice stdout <*> (maybe True null <$> lookupEnv "NO_COLOR")
-        putText (ideasPretty color ideas)
+    | opts.json -> traverse_ putBS (["["] <> intersperse "," rendered <> ["]\n"])
+    | otherwise -> traverse_ putBS rendered *> putText (summaryPretty color count (sum (map (.fixes) reports)))
   -- After a directory, say how much was linted: the ideas alone do not tell.
-  whenM (anyM doesDirectoryExist opts.files) $ do
+  whenM (anyM doesDirectoryExist roots) $ do
     end <- getMonotonicTime
-    let count = length paths
+    let files = length paths
         ms = round ((end - start) * 1000) :: Int
-    T.hPutStrLn stderr ("linted " <> show count <> (if count == 1 then " file" else " files") <> " in " <> show ms <> "ms")
-  when (any isNothing results || (not (null ideas) && not opts.toDefault)) exitFailure
+    T.hPutStrLn stderr ("linted " <> show files <> (if files == 1 then " file" else " files") <> " in " <> show ms <> "ms")
+  when (any isLeft results || (count > 0 && not opts.toDefault)) exitFailure

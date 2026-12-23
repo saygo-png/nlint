@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveAnyClass #-}
+
 -- | The text of a file, and positions in it. Offsets are UTF-8 bytes,
 -- which slice a 'Text' without reading what comes before.
 module Source (
@@ -13,9 +15,9 @@ module Source (
   dropBytes,
 ) where
 
+import Data.Array.Unboxed (UArray, bounds, listArray, (!))
 import Data.ByteString qualified as B
 import Data.Char (isSpace)
-import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Foreign qualified as T
 import Idea (Pos (..))
@@ -23,24 +25,36 @@ import Relude
 
 -- | From the offset 'begin' up to 'end'.
 data Range = Range {begin :: Int, end :: Int}
-  deriving stock (Show, Eq)
+  deriving stock (Show, Eq, Generic)
+  deriving anyclass (NFData)
 
 -- | The text of a file, with where its lines start.
 data Source = Source
   { text :: Text
-  , lineStarts :: Map Int Int
-  -- ^ The offset of the first character of each line, to its number.
+  , lineStarts :: UArray Int Int
+  -- ^ The offset of the first character of each line, by its number.
   }
 
 -- | Indexes the text.
 mkSource :: Text -> Source
-mkSource text = Source{text, lineStarts = Map.fromDistinctAscList (zip (0 : map (+ 1) (B.elemIndices 10 (encodeUtf8 text))) [1 ..])}
+mkSource text = Source{text, lineStarts = listArray (1, 1 + B.count newline bytes) (0 : map (+ 1) (B.elemIndices newline bytes))}
+  where
+    bytes = encodeUtf8 text
+    newline = 10 :: Word8
 
 -- | The line and column of an offset, counting from 1. A column is a character.
 position :: Source -> Int -> Pos
 position src offset = Pos{line, column = T.length (slice src lineStart offset) + 1}
   where
-    (lineStart, line) = fromMaybe (0, 1) (Map.lookupLE offset src.lineStarts)
+    lineStart = src.lineStarts ! line
+    line = uncurry search (bounds src.lineStarts)
+    -- The last line that starts at the offset or before it, which is between these.
+    search low high
+      | low >= high = low
+      | src.lineStarts ! middle <= offset = search middle high
+      | otherwise = search low (middle - 1)
+      where
+        middle = (low + high + 1) `div` 2
 
 -- | The text from the first offset up to the second.
 slice :: Source -> Int -> Int -> Text

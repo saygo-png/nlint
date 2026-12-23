@@ -14,9 +14,10 @@ import Syntax hiding (children)
 
 -- | The expression in the source, with the problems Nix would reject it for but that don't stop
 -- parsing, or its syntax errors as byte offsets and messages.
--- Only calling nixon is IO; turning its tree into an @Expr@ is pure.
+-- Only calling nixon is IO; turning its tree into an @Expr@ is pure. That's done in full here: it lets go
+-- of nixon's tree, and cores that share an @Expr@ would each work out the parts that aren't yet.
 parse :: Source -> IO (Either [(Int, Text)] (Expr, [(Range, Text)]))
-parse src = (>>= fromTree) <$> N.parse src.text
+parse src = evaluateNF . (>>= fromTree) =<< N.parse src.text
   where
     fromTree (t, problems) = case exprs (Doc src t) (N.children t 0) of
       [root] -> Right (root, [(Range begin end, message) | (begin, end, message) <- problems])
@@ -32,19 +33,19 @@ children :: Doc -> Int -> [Int]
 children (Doc _ t) = N.children t
 
 textOf :: Doc -> Int -> Text
-textOf (Doc src t) i = slice src (t.starts ! i) (t.ends ! i)
+textOf (Doc src t) i = slice src (N.startOf t i) (N.endOf t i)
 
 -- | Where the element starts and ends, without the whitespace and comments before it.
 -- nixon puts those in the next node, and nothing after the last token but at the end of the file.
 tight :: Doc -> Int -> Range
-tight (Doc _ t) i = Range (start i) (t.ends ! i)
+tight (Doc _ t) i = Range (start i) (N.endOf t i)
   where
     start j
-      | t.kinds ! j < KRoot = t.starts ! j
-      | otherwise = maybe (t.starts ! j) start (firstSolid (t.firstChild ! j))
+      | t.kinds ! j < KRoot = N.startOf t j
+      | otherwise = maybe (N.startOf t j) start (firstSolid (N.firstChildOf t j))
     firstSolid c
       | c < 0 = Nothing
-      | N.isTrivia (t.kinds ! c) = firstSolid (t.nextSibling ! c)
+      | N.isTrivia (t.kinds ! c) = firstSolid (N.nextSiblingOf t c)
       | otherwise = Just c
 
 -- | The elements, without whitespace and comments.

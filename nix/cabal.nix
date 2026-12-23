@@ -15,7 +15,8 @@ mkDerivation {
   ];
   librarySystemDepends = [ nixon_ffi ];
   executableHaskellDepends = [
-    base directory filepath optparse-applicative relude
+    base bytestring containers directory filepath optparse-applicative
+    relude
   ];
   testHaskellDepends = [
     directory filepath relude tasty tasty-golden tasty-hunit

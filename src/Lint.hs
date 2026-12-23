@@ -3,11 +3,13 @@
 -- | Linting and fixing files. Parsing them with nixon is the only IO here:
 -- linting a parsed file and working out its fixes are pure. Reading and writing files is up to the caller.
 module Lint (
+  lintFile,
   lintFiles,
+  concurrently,
   lintTree,
   Linted (..),
   notes,
-  ideasJSON,
+  ideaJSON,
 
   -- * What to look for
   Lints (..),
@@ -24,10 +26,10 @@ import Check (Check (..), context, runChecks)
 import Checks
 import Checks.Nixpkgs (nixpkgsChecks)
 import Checks.Nixvim (nixvimChecks)
-import Control.Concurrent (forkIO)
+import Control.Concurrent (forkIO, getNumCapabilities)
 import Control.Exception (throwIO, try)
-import Control.Parallel.Strategies (parList, parListChunk, rdeepseq, withStrategy)
-import Data.Aeson.Micro (Value, encode, object, (.=))
+import Control.Parallel.Strategies (parList, rdeepseq, withStrategy)
+import Data.Aeson.Micro (encode, object, (.=))
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Text qualified as T
 import Fix
@@ -96,9 +98,14 @@ lintTree lints p =
     . nubOrdOn (\i -> (i.hint, i.begin, i.end, i.to))
     . ([problem r | lints.nixErrors /= Ignore, r <- p.problems] <>)
     . concat
-    . withStrategy (parListChunk 64 rdeepseq)
-    $ map (runChecks (context p.source p.ast) lints.checks) (placed p.ast)
+    . withStrategy (parList rdeepseq)
+    . map (concatMap (runChecks (context p.source p.ast) lints.checks))
+    $ chunks (placed p.ast)
   where
+    -- Enough nodes to be worth handing to another core.
+    chunks nodes = case splitAt 512 nodes of
+      (chunk, []) -> [chunk]
+      (chunk, rest) -> chunk : chunks rest
     -- nixon's ranges start with the whitespace before them.
     problem (r, why) =
       let begin = skipTrivia p.source r.begin
@@ -138,73 +145,68 @@ data Linted = Linted
 notes :: Linted -> [Text]
 notes l = maybeToList l.problem <> ["fixed " <> show l.fixed <> (if l.fixed == 1 then " idea" else " ideas") | l.fixed > 0]
 
--- | Lints the files, fixing them if asked, or says why one doesn't parse.
--- Parsing is the only IO, done on a thread per file. The files go through each step
--- together, so linting them, which is pure, is done in parallel too.
-lintFiles :: Bool -> [(Lints, FilePath, Text)] -> IO [Either Text Linted]
-lintFiles fixing files = do
-  parsed <- concurrently (\(_, _, text) -> parseText text) files
-  let linted = inParallel [lintParsed lints text <$> p | ((lints, _, text), p) <- zip files parsed]
-  done <- if fixing then fixRounds [lints | (lints, _, _) <- files] 100 linted else pure linted
-  pure [first (T.intercalate "\n" . map ((toText path <> ":") <>) . lines) l | ((_, path, _), l) <- zip files done]
-  where
-    lintParsed lints text parsed = Linted text (lintTree lints parsed) 0 Nothing
+-- | Lints a file, fixing it if asked, or says why it doesn't parse. Everything is worked out
+-- when it returns, so nothing of the syntax tree stays in memory.
+lintFile :: Bool -> Lints -> FilePath -> Text -> IO (Either Text Linted)
+lintFile fixing lints path text =
+  parseText text >>= \case
+    Left err -> pure (Left (T.intercalate "\n" (map ((toText path <> ":") <>) (lines err))))
+    Right parsed -> do
+      let linted = Linted text (lintTree lints parsed) 0 Nothing
+      evaluateNF . Right =<< if fixing then fixRounds lints 100 linted else pure linted
 
--- | Rounds of fixes for the files, with what to look for in each, until no fixable idea is left. Each applies every fix that
+-- | Lints the files, see 'lintFile'.
+lintFiles :: Bool -> [(Lints, FilePath, Text)] -> IO [Either Text Linted]
+lintFiles fixing = concurrently (\(lints, path, text) -> lintFile fixing lints path text)
+
+-- | Rounds of fixes for the file until no fixable idea is left. Each applies every fix that
 -- doesn't overlap another, then lints again, as a fix can make another fixable (removing the
 -- last inherit of a let leaves an empty let) and fixes that overlapped get fixed against the new text.
-fixRounds :: [Lints] -> Int -> [Either Text Linted] -> IO [Either Text Linted]
-fixRounds lints rounds files
-  | all (either (const True) finished) files = pure files
+fixRounds :: Lints -> Int -> Linted -> IO Linted
+fixRounds lints rounds l
+  | isJust l.problem || not (any fixable l.ideas) = pure l
   -- Only fixes that keep making new work get here, which is a bug in a check.
-  | rounds <= 0 = pure (map (fmap (\l -> if finished l then l else l{problem = Just "Gave up: fixes keep producing more fixes"})) files)
-  | otherwise = do
-      next <- concurrently (traverse fixRound) files
-      fixRounds lints (rounds - 1) (inParallel (zipWith (fmap . relint) lints next))
+  | rounds <= 0 = pure l{problem = Just "Gave up: fixes keep producing more fixes"}
+  | otherwise = fixRounds lints (rounds - 1) =<< firstThatParses (attempts l.text l.ideas)
   where
-    finished l = isJust l.problem || not (any fixable l.ideas)
-    fixRound l = if finished l then pure (Left l) else firstThatParses l (attempts l.text l.ideas)
     -- If the fixes together break the file, try them on their own: one may be at fault.
-    firstThatParses l = \case
-      [] -> pure (Left l)
+    firstThatParses = \case
+      [] -> pure l
       (chosen, txt) : rest ->
         parseText txt >>= \case
-          Right parsed -> pure (Right (l{text = txt, fixed = l.fixed + length chosen}, parsed))
+          Right parsed -> pure l{text = txt, fixed = l.fixed + length chosen, ideas = lintTree lints parsed}
           Left err
-            | null rest -> pure (Left l{problem = Just ("Fixing would make the file fail to parse: " <> err)})
-            | otherwise -> firstThatParses l rest
-    relint fileLints = either id (\(l, parsed) -> l{ideas = lintTree fileLints parsed})
+            | null rest -> pure l{problem = Just ("Fixing would make the file fail to parse: " <> err)}
+            | otherwise -> firstThatParses rest
 
-inParallel :: (NFData a) => [a] -> [a]
-inParallel = withStrategy (parList rdeepseq)
-
--- | Runs the action for each item on a thread of its own, and waits for them all.
+-- | Runs the action for each item, as many at once as there are cores, and waits for them all.
 -- An exception in one is thrown again here.
 concurrently :: (a -> IO b) -> [a] -> IO [b]
 concurrently f items = do
-  results <- forM items $ \x -> do
-    result <- newEmptyMVar
-    _ <- forkIO (putMVar result =<< try @SomeException (f x))
-    pure result
-  traverse (either throwIO pure <=< takeMVar) results
+  jobs <- forM items $ \x -> (x,) <$> newEmptyMVar
+  queue <- newIORef jobs
+  let worker =
+        atomicModifyIORef' queue (\case [] -> ([], Nothing); job : rest -> (rest, Just job)) >>= \case
+          Nothing -> pass
+          Just (x, result) -> (putMVar result =<< try @SomeException (f x)) >> worker
+  workers <- getNumCapabilities
+  replicateM_ workers (forkIO worker)
+  forM jobs $ \(_, result) -> either throwIO pure =<< takeMVar result
 
--- | The ideas of the files as JSON, on one line.
-ideasJSON :: [(FilePath, Idea)] -> LByteString
-ideasJSON = encode . map (uncurry ideaJSON)
-
--- | An idea in a file, as it's printed.
-ideaJSON :: FilePath -> Idea -> Value
+-- | An idea in a file as JSON, on one line.
+ideaJSON :: FilePath -> Idea -> LByteString
 ideaJSON file i =
-  object
-    [ "file" .= toText file
-    , "severity" .= (show i.severity :: Text)
-    , "hint" .= i.hint
-    , "startLine" .= i.begin.line
-    , "startColumn" .= i.begin.column
-    , "endLine" .= i.end.line
-    , "endColumn" .= i.end.column
-    , "from" .= i.from
-    , "to" .= i.to
-    , "why" .= i.why
-    , "fixable" .= fixable i
-    ]
+  encode
+    $ object
+      [ "file" .= toText file
+      , "severity" .= (show i.severity :: Text)
+      , "hint" .= i.hint
+      , "startLine" .= i.begin.line
+      , "startColumn" .= i.begin.column
+      , "endLine" .= i.end.line
+      , "endColumn" .= i.end.column
+      , "from" .= i.from
+      , "to" .= i.to
+      , "why" .= i.why
+      , "fixable" .= fixable i
+      ]
