@@ -30,6 +30,7 @@ module Syntax (
   pattern LegacyLet,
   pattern Let,
   pattern Not,
+  pattern Binary,
   pattern Select,
   pattern Bind,
   pattern App,
@@ -46,6 +47,12 @@ module Syntax (
   -- * Queries
   children,
   isAtom,
+  isBool,
+  Precedence,
+  precedence,
+  loosest,
+  precedenceOf,
+  placed,
   bindingsOf,
   bindingRange,
   universe,
@@ -231,6 +238,10 @@ pattern Update a b <- ((.node) -> NBinary "//" a b)
 pattern Concat :: Expr -> Expr -> Expr
 pattern Concat a b <- ((.node) -> NBinary "++" a b)
 
+-- | A binary operation, with its operator as written, like @a < b@.
+pattern Binary :: Text -> Expr -> Expr -> Expr
+pattern Binary op a b <- ((.node) -> NBinary op a b)
+
 -- | @a == b@.
 pattern Equal :: Expr -> Expr -> Expr
 pattern Equal a b <- ((.node) -> NBinary "==" a b)
@@ -299,6 +310,81 @@ isAtom e = case e.node of
   NLegacyLet _ -> True
   NSelect _ _ Nothing -> True
   _ -> False
+
+-- | Whether the node is sure to be a bool, if it has a value.
+isBool :: Expr -> Bool
+isBool e = case e.node of
+  NVar (boolean -> Just _) -> True
+  NUnary "!" _ -> True
+  NHasAttr _ _ -> True
+  NBinary op _ _ -> op `elem` ["==", "!=", "<", "<=", ">", ">=", "&&", "||", "->"]
+  _ -> False
+
+-- | How loosely an expression binds: the lower, the tighter. An expression needs parentheses
+-- where only tighter ones may go.
+type Precedence = Int
+
+-- | How loosely the expression binds, without its parentheses.
+precedence :: Expr -> Precedence
+precedence e = case e.node of
+  _ | isAtom e -> 0
+  NSelect{} -> 1
+  NApp _ _ -> 2
+  NUnary "-" _ -> 3
+  NHasAttr _ _ -> 4
+  NUnary _ _ -> precedenceOf "!"
+  NBinary op _ _ -> precedenceOf op
+  _ -> loosest
+
+-- | How loosely the operator binds, see
+-- <https://nix.dev/manual/nix/latest/language/operators.html>.
+precedenceOf :: Text -> Precedence
+precedenceOf = \case
+  "++" -> 5
+  "*" -> 6
+  "/" -> 6
+  "+" -> 7
+  "-" -> 7
+  "!" -> 8
+  "//" -> 9
+  "<" -> 10
+  "<=" -> 10
+  ">" -> 10
+  ">=" -> 10
+  "==" -> 11
+  "!=" -> 11
+  "&&" -> 12
+  "||" -> 13
+  "->" -> 14
+  _ -> 15
+
+-- | What functions, @let@, @if@, @with@ and @assert@ have, which take everything after them.
+loosest :: Precedence
+loosest = 16
+
+-- | The node and every node inside it, each with the loosest precedence
+-- that needs no parentheses in its place.
+placed :: Expr -> [(Precedence, Expr)]
+placed = go loosest
+  where
+    go limit e = (limit, e) : inside e
+    inside e = case e.node of
+      NList items -> foldMap (go 0) items
+      NApp f x -> go 2 f <> go 0 x
+      NSelect x path fallback -> go 0 x <> foldMap (foldMap (go loosest)) path <> foldMap (go 0) fallback
+      NHasAttr x path -> go 3 x <> foldMap (foldMap (go loosest)) path
+      NUnary "-" x -> go 2 x
+      NUnary op x -> go (precedenceOf op) x
+      NBinary op a b -> let (left, right) = operands op in go left a <> go right b
+      NOther parts -> foldMap (go 0) parts
+      _ -> foldMap (go loosest) (children e)
+    -- An operator that associates takes itself on that side.
+    operands op
+      | op `elem` ["++", "//", "->"] = (p - 1, p)
+      | op `elem` ["+", "-", "*", "/", "&&", "||"] = (p, p - 1)
+      | otherwise = (p - 1, p - 1)
+      where
+        p = precedenceOf op
 
 -- | The bindings of a let or an attribute set.
 bindingsOf :: Expr -> [Binding]

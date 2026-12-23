@@ -1,0 +1,16 @@
+3:7-3:15 avoidWith "with lib" -> none (no fix)
+4:7-4:29 avoidWith "with pkgs.python3.pkgs" -> none (no fix)
+4:31-4:45 avoidWith "with lib.types" -> none (no fix)
+5:7-5:32 avoidWith "with (import ./x.nix { })" -> none (no fix)
+5:12-5:32 uselessParens "(import ./x.nix { })" -> "import ./x.nix { }" (fix)
+6:7-6:15 avoidWith "with lib" -> none (no fix)
+6:7-6:18 uselessWith "with lib; 1" -> "1" (fix)
+--- fixed
+{ lib, pkgs, ... }:
+{
+  a = with lib; mkIf true { };
+  b = with pkgs.python3.pkgs; with lib.types; [ numpy str ];
+  c = with import ./x.nix { }; y;
+  d = 1;
+  e = lib.mkIf true { };
+}

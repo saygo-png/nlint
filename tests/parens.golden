@@ -1,3 +1,4 @@
+2:7-2:15 doubleNegation "!(!true)" -> "true" (fix)
 2:9-2:14 negatedBool "!true" -> "false" (fix)
 3:12-3:29 freeLetInFunc "x: let a = 1; in " -> "let a = 1; in x: " (fix)
 4:16-4:19 uselessParens "(y)" -> "y" (fix)

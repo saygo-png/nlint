@@ -1,4 +1,5 @@
 3:11-3:25 emptyInherit "inherit (lib);" -> "" (fix)
+3:29-3:37 doubleNegation "!(!true)" -> "true" (fix)
 3:31-3:36 negatedBool "!true" -> "false" (fix)
 4:11-4:34 emptyInherit "inherit (lib) /* ; */ ;" -> "" (fix)
 4:39-4:45 negatedBool "!false" -> "true" (fix)

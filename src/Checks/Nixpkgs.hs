@@ -21,6 +21,10 @@ nixpkgsChecks =
   , mkEnableOptionText
   , deprecatedLib
   , optionWithoutType
+  , fuseLibMap
+  , manualLast
+  , manualReplicate
+  , manualMax
   ]
 
 -- | A module that takes nothing from its arguments can be the set itself:
@@ -153,6 +157,58 @@ optionWithoutType = Check "optionWithoutType" $ \case
     guard (not (null missing))
     report f (code "mkOption" <> " without a " <> T.intercalate " or " (map code missing))
   _ -> pass
+
+-- | @lib.concatStrings (map f xs)@ is @lib.concatMapStrings f xs@, and likewise for
+-- @concatStringsSep@, and @attrValues@ of @mapAttrs@.
+fuseLibMap :: Check
+fuseLibMap = Check "fuseLibMap" $ \case
+  e@(App (App f separator) (App (App g h) xs)) | isLib "concatStringsSep" f && isLib "map" g -> call e "concatMapStringsSep" [separator, h, xs]
+  e@(App f (App (App g h) xs))
+    | isLib "concatStrings" f && isLib "map" g -> call e "concatMapStrings" [h, xs]
+    | isLib "attrValues" f && isLib "mapAttrs" g -> call e "mapAttrsToList" [h, xs]
+  _ -> pass
+
+-- | @lib.head (lib.reverseList xs)@ is @lib.last xs@.
+manualLast :: Check
+manualLast = Check "manualLast" $ \case
+  e@(App f (App g xs)) | isLib "head" f && isLib "reverseList" g -> call e "last" [xs]
+  _ -> pass
+
+-- | @lib.genList (_: x) n@ is @lib.replicate n x@.
+manualReplicate :: Check
+manualReplicate = Check "manualReplicate" $ \case
+  e@(App (App f (Lambda i x)) n) | isLib "genList" f && not (x `uses` i) -> call e "replicate" [n, x]
+  _ -> pass
+
+-- | @if a > b then a else b@ is @lib.max a b@, and likewise for the other comparisons and @lib.min@.
+manualMax :: Check
+manualMax = Check "manualMax" $ \case
+  e@(If (Binary op a b) yes no) -> do
+    aFirst <- (&&) <$> sameCode a yes <*> sameCode b no
+    bFirst <- (&&) <$> sameCode a no <*> sameCode b yes
+    guard (aFirst /= bFirst)
+    -- In this order they give the same one when neither is larger, like 1 and 1.0.
+    case (op, aFirst) of
+      (">", True) -> call e "max" [a, b]
+      (">", False) -> call e "min" [b, a]
+      ("<", True) -> call e "min" [a, b]
+      ("<", False) -> call e "max" [b, a]
+      (">=", True) -> call e "max" [b, a]
+      (">=", False) -> call e "min" [a, b]
+      ("<=", True) -> call e "min" [b, a]
+      ("<=", False) -> call e "max" [a, b]
+      _ -> pass
+  _ -> pass
+
+-- | Suggests writing the node being visited as a call of @lib.function@, but not where the function is defined.
+call :: Expr -> Text -> [Expr] -> Lint ()
+call e function arguments = do
+  defining <- isDefined function
+  guard (not defining)
+  argumentsCode <- traverse atomCode arguments
+  libBound <- isBound "lib"
+  fixOnlyIf libBound
+    $ rewrite e (map (.range) arguments) 2 (T.unwords (("lib." <> function) : argumentsCode)) ("This is what " <> code ("lib." <> function) <> " is for")
 
 -- | Whether the node is @name@ or something ending in @.name@, like @lib.name@.
 isLib :: Text -> Expr -> Bool

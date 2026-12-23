@@ -1,6 +1,7 @@
 2:12-2:18 etaReduce "x: f x" -> "f" (no fix)
 4:13-4:30 freeLetInFunc "x: let a = 1; in " -> "let a = 1; in x: " (fix)
 6:24-6:42 freeLetInFunc "x: (let a = 1; in " -> "(let a = 1; in x: " (fix)
+6:27-6:48 uselessParens "(let a = 1; in a + x)" -> "let a = 1; in a + x" (fix)
 7:13-7:14 unusedArg "x" -> "_" (fix)
 8:15-8:24 unfortunateArgName "name = x;" -> none (no fix)
 9:11-9:15 unusedArg "name" -> "_" (fix)
@@ -11,7 +12,7 @@
   notEta = x: x x;
   freeLet = let a = 1; in x: a + x;
   usesArg = x: let a = x; in a;
-  parenthesized = map ((let a = 1; in x: a + x));
+  parenthesized = map (let a = 1; in x: a + x);
   shadows = let x = 1; in _: x;
   name = x: { name = x; };
   taken = _: x: { name = x; };

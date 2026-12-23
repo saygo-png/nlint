@@ -1,5 +1,9 @@
 2:9-2:15 negatedBool "!false" -> "true" (fix)
 3:9-3:14 negatedBool "!true" -> "false" (fix)
+4:12-4:21 doubleNegation "!!!!!true" -> "!!!true" (fix)
+4:13-4:21 doubleNegation "!!!!true" -> "!!true" (fix)
+4:14-4:21 doubleNegation "!!!true" -> "!true" (fix)
+4:15-4:21 doubleNegation "!!true" -> "true" (fix)
 4:16-4:21 negatedBool "!true" -> "false" (fix)
 --- fixed
 {

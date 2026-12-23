@@ -11,6 +11,7 @@ module Check (
   -- * Ideas
   suggest,
   replace,
+  rewrite,
   delete,
   unwrap,
   report,
@@ -46,6 +47,8 @@ module Check (
 
   -- * Helpers
   atomCode,
+  operand,
+  sameCode,
   builtin,
   code,
 
@@ -88,6 +91,8 @@ data Env = Env
   -- ^ How severe its ideas are.
   , fixing :: Bool
   -- ^ Whether its ideas get their fixes, see 'fixOnlyIf'.
+  , limit :: Precedence
+  -- ^ The loosest the node can bind without needing parentheses, see 'placed'.
   }
 
 -- | What checks know about the whole file.
@@ -111,13 +116,13 @@ context source ast =
     , root = ast.range
     }
 
--- | The ideas of the checks about one node, as severe as given with each check.
-runChecks :: Context -> [(Check, Severity)] -> Expr -> [Idea]
-runChecks ctx checks e = concatMap run checks
+-- | The ideas of the checks about one node, from 'placed', as severe as given with each check.
+runChecks :: Context -> [(Check, Severity)] -> (Precedence, Expr) -> [Idea]
+runChecks ctx checks (limit, e) = concatMap run checks
   where
     run (c, severity) =
       let Lint m = attempt (c.visit e)
-       in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, severity, fixing = True})) [])
+       in reverse (execState (runMaybeT (runReaderT m Env{context = ctx, check = c.name, severity, fixing = True, limit})) [])
 
 -- | Runs the action, and carries on if it fails.
 attempt :: Lint () -> Lint ()
@@ -150,6 +155,23 @@ suggest target why changes = attempt $ do
 -- > !true   -->   false
 replace :: (Located a) => a -> Text -> Text -> Lint ()
 replace target new why = suggest target why [target `becomes` new]
+
+-- | Suggests writing the node being visited as code of another precedence, in parentheses if it needs them there.
+-- The ranges are of the code that is in the new code too. It's not fixed if that would lose a comment between them.
+--
+-- > rewrite e [x.range, y.range] (precedenceOf "==") (xCode <> " == " <> yCode) why
+--
+-- > builtins.elem x [ y ]    -->   x == y
+-- > !builtins.elem x [ y ]   -->   !(x == y)
+rewrite :: Expr -> [Range] -> Precedence -> Text -> Text -> Lint ()
+rewrite e kept binds new why = do
+  limit <- Lint (asks (.limit))
+  src <- askSource
+  let ranges = sortOn (.begin) kept
+      between = zipWith (slice src) (e.range.begin : map (.end) ranges) (map (.begin) ranges <> [e.range.end])
+      -- A string with these in it counts as one too, which only leaves out a fix.
+      commented = any (\t -> "#" `T.isInfixOf` t || "/*" `T.isInfixOf` t) between
+  fixOnlyIf (not commented) $ replace e (if binds <= limit || hasParens e then new else "(" <> new <> ")") why
 
 -- | Suggests removing the target.
 --
@@ -276,12 +298,12 @@ removeParens e = Change $ do
       outer = e.extent
       before = if outer.begin == 0 then "" else slice src (outer.begin - 1) outer.begin
       after = slice src outer.end (outer.end + 1)
-      -- Like @f(x)@, which would become @fx@.
+      -- Like @f(x)@, which would become @fx@, and @x:(y)@, which would become the URL @x:y@.
       gap separators t = if T.null t || T.any (\c -> isSpace c || c `elem` separators) t then "" else " "
       side r separators neighbour
         | T.all (\c -> isSpace c || c `elem` ("()" :: String)) (slice src r.begin r.end) = [Edit r.begin r.end (gap separators neighbour)]
         | otherwise = [Edit c.begin c.end "" | c <- codeRuns src r]
-  pure (side (Range outer.begin inner.begin) ("([{=:;!," :: String) before <> side (Range inner.end outer.end) ")]};,." after)
+  pure (side (Range outer.begin inner.begin) ("([{=;!," :: String) before <> side (Range inner.end outer.end) ")]};,." after)
 
 -- | Removes the code in the target but not the comments.
 --
@@ -467,6 +489,18 @@ atomCode :: Expr -> Lint Text
 atomCode x = do
   xCode <- sourceOf x
   pure (if isAtom x then xCode else "(" <> xCode <> ")")
+
+-- | The code of the node as part of something, in parentheses if it binds looser than fits there.
+--
+-- > operand (precedenceOf "&&") x  -- (a || b) for a || b, and a == b for a == b
+operand :: Precedence -> Expr -> Lint Text
+operand limit x = do
+  xCode <- sourceOf x
+  pure (if precedence x <= limit then xCode else "(" <> xCode <> ")")
+
+-- | Whether the nodes are written the same.
+sameCode :: Expr -> Expr -> Lint Bool
+sameCode a b = (==) <$> sourceOf a <*> sourceOf b
 
 -- | The name of @builtins.name@, unless the file binds @builtins@ to something else.
 --

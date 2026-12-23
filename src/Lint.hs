@@ -33,9 +33,9 @@ import Data.Text qualified as T
 import Fix
 import Idea
 import Parse (parse)
-import Relude hiding (group, universe)
+import Relude hiding (group)
 import Source (Range (..), Source, mkSource, position, skipTrivia, slice)
-import Syntax (Expr, universe)
+import Syntax (Expr, placed)
 
 -- | Checks for some kinds of files only, which elsewhere could be wrong.
 data Group
@@ -97,7 +97,7 @@ lintTree lints p =
     . ([problem r | lints.nixErrors /= Ignore, r <- p.problems] <>)
     . concat
     . withStrategy (parListChunk 64 rdeepseq)
-    $ map (runChecks (context p.source p.ast) lints.checks) (universe p.ast)
+    $ map (runChecks (context p.source p.ast) lints.checks) (placed p.ast)
   where
     -- nixon's ranges start with the whitespace before them.
     problem (r, why) =

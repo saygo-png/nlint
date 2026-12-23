@@ -81,7 +81,7 @@ Later settings override earlier ones, so this only runs the checks you pick:
 
 == Checks
 
-All of nix-linter's and statix's checks that are on by default, and some more.
+All of nix-linter's and statix's checks that are on by default, the ones of hlint that make sense for Nix, and some more.
 Fixes are only made when they can't change what the code means, otherwise the idea is only reported.
 
 [cols="1,3,2"]
@@ -105,7 +105,7 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`unfortunateArgName` |`x: { name = x; }` could be `name: { inherit name; }` |no
 |`sequentialLet` |`let a = 1; in let b = 2; in c` is one let |unless the names clash
 |`boolComparison` |`x == true` is `x`, `x == false` is `!x` |no, a null `x` is neither
-|`boolSimplification` |`!(a == b)` is `(a != b)` |yes
+|`boolSimplification` |`!(a == b)` is `(a != b)`, and likewise `!=`, `<`, `\<=`, `>` and `>=` |yes
 |`deprecatedToPath` |`builtins.toPath` is deprecated |no
 |`emptyListConcat` |`[ ] ++ x` is `x` |yes, keeps comments
 |`emptyPattern` |`{ ... }: 1` is `_: 1` |yes, but not for modules with `imports`
@@ -115,13 +115,31 @@ Fixes are only made when they can't change what the code means, otherwise the id
 |`repeatedKeys` |`{ a.x = 1; a.y = 2; a.z = 3; }` could set `a` once |no
 |`unquotedUri` |`github:a/b` is `"github:a/b"` (RFC 45) |yes
 |`uselessHasAttr` |`if x ? a then x.a else y` is `x.a or y` |yes
-|`uselessParens` |`f (x)`, `a = (f x);` and `let in (f x)` |yes
+|`uselessParens` |`f (x)`, `a = (f x);`, `if (a == b) then (f x) else y`, `x: (f x)`, `(f x) y` and the like |yes
 |`uselessWith` |`with lib; 1` is `1`, as nothing in the body could come from the `with` |yes, keeps comments
 |`mergeInherits` |`inherit (lib) a; inherit (lib) b;` is `inherit (lib) a b;` |yes, if next to each other
-|`boolIf` |`if c then true else false` is `c`, and `!c` the other way round |no, a `c` that isn't a bool
+|`boolIf` |`if c then true else false` is `c`, `if c then true else x` is `c \|\| x`, `if c then x else false` is `c && x`, and likewise with `!c` |if what's left is sure to be a bool
 |`impureFetch` |`fetchTarball url` without a hash, `fetchGit` without a `rev`, `import <nixpkgs>` |no
+|`avoidWith` |Any `with`, as it makes it unclear where names come from |no
+|`doubleNegation` |`!(!x)` is `x` |if `x` is sure to be a bool
+|`sameBranches` |`if c then x else x` is `x` |no, `c` could throw
+|`nestedIf` |`if a then x else if b then x else y` is `if a \|\| b then x else y`, and `if a then (if b then x else y) else y` is `if a && b then x else y` |yes
+|`emptyLength` |`builtins.length x == 0` is `x == [ ]`, and `builtins.length x > 0` is `x != [ ]` |yes
+|`singletonElem` |`builtins.elem x [ y ]` is `x == y` |yes
+|`anyEqual` |`builtins.any (x: x == y) xs` is `builtins.elem y xs`, and `all` with `!=` is `!builtins.elem y xs` |yes
+|`hoistNot` |`builtins.any (x: !p x) xs` is `!builtins.all (x: p x) xs`, and the other way round |yes
+|`identityMap` |`map (x: x) xs` is `xs`, and likewise `mapAttrs`; `concatMap (x: x)` is `concatLists` |yes
+|`fuseConcatMap` |`builtins.concatLists (map f xs)` is `builtins.concatMap f xs` |yes
+|`concatListLiterals` |`builtins.concatLists [ a b ]` is `a {plus}{plus} b` |yes
+|`manualFold` |`builtins.foldl' (acc: x: acc {plus}{plus} f x) [ ]` is `builtins.concatMap (x: f x)`, and likewise `all` for `&&` and `any` for `\|\|` |yes
+|`elemAtZero` |`builtins.elemAt xs 0` is `builtins.head xs` |yes
 |`nixError` |What Nix rejects though nixon parses it, like a duplicate attribute (severity `Error` by default) |no
 |===
+
+The checks for functions like `builtins.length` see `lib.length` too, and keep how it's written.
+Fixes that would lose a comment are only reported, for the checks that came from hlint.
+
+`avoidWith` finds a lot in most files. To turn it off, put `- ignore: {name: avoidWith}` in the config.
 
 With `--nixpkgs` or the `nixpkgs` group, for nixpkgs and NixOS modules.
 They know nixpkgs' names, like `lib.optional` and `mkOption`, so elsewhere they could be wrong.
@@ -140,6 +158,10 @@ They know nixpkgs' names, like `lib.optional` and `mkOption`, so elsewhere they 
 |`mkEnableOptionText` |`mkEnableOption "Enable foo"` reads "Whether to enable Enable foo", it's `mkEnableOption "foo"` |yes
 |`deprecatedLib` |`lib.mdDoc x` is `x`, `literalExample` is `literalExpression`, `stdenv.lib` is `lib`, `types.string` is `types.str` |yes, but not `types.string`, which merges differently
 |`optionWithoutType` |`mkOption { ... }` without a `type` or `description` |no
+|`fuseLibMap` |`lib.concatStrings (map f xs)` is `lib.concatMapStrings f xs`, and likewise `concatMapStringsSep`, and `mapAttrsToList` for `attrValues` of `mapAttrs` |if `lib` is bound
+|`manualLast` |`lib.head (lib.reverseList xs)` is `lib.last xs` |if `lib` is bound
+|`manualReplicate` |`lib.genList (_: x) n` is `lib.replicate n x` |if `lib` is bound
+|`manualMax` |`if a > b then a else b` is `lib.max a b`, and likewise `lib.min` |if `lib` is bound
 |===
 
 With `--nixvim` or the `nixvim` group, for nixvim configurations only.
@@ -199,6 +221,7 @@ A failed match or `guard` just means no idea, also inside `forEach`, where it sk
 [cols="1,3"]
 |===
 |`replace target text why` |Write the target (a node, binding or other place) as the text
+|`rewrite node kept precedence text why` |Like `replace`, for code that binds looser: in parentheses if its place needs them, and not fixed if a comment outside the `kept` ranges would be lost
 |`delete target why` |Remove the target, and the blank line it leaves
 |`unwrap outer inner why` |Write the outer node as the inner one, keeping comments
 |`suggest target why changes` |Any fix: `becomes`, `remove`, `insertBefore`, `insertAfter`, `removeKeepingComments`, `removeParens`
@@ -209,15 +232,17 @@ A failed match or `guard` just means no idea, also inside `forEach`, where it sk
 |`isBound name`, `isDefined name` |Whether a let, rec set or argument binds the name anywhere in the file, or a binding of any set does
 |`isRoot e` |Whether the node is the file's expression
 |`atomCode e`, `builtin e`, `code text` |The code of a node, in parentheses unless it needs none; the `name` of `builtins.name`; text as Markdown code
+|`operand precedence e`, `sameCode a b` |The code of a node as an operand, in parentheses if it binds looser; whether two nodes are written the same
 |`hasParens e`, `sourceOf target` |Whether a node is in parentheses, and the code of a target (`sourceOf (extent e)` with its parentheses)
 |===
 
 The text it found, what it would become and the check's name go into the idea by themselves.
 Replacing a node keeps its parentheses.
 
-Patterns: `Sym`, `Bool`, `Null`, `Str`, `Uri`, `SearchPath`, `List`, `Set`, `RecSet`, `LegacyLet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Equal`, `NotEqual`, `HasAttr`, `If`, `With`, `Lambda`, `SetLambda`.
+Patterns: `Sym`, `Bool`, `Null`, `Str`, `Uri`, `SearchPath`, `List`, `Set`, `RecSet`, `LegacyLet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Binary`, `Equal`, `NotEqual`, `HasAttr`, `If`, `With`, `Lambda`, `SetLambda`.
 For scopes: `uses`, `freeVars`, `bindingNames`, `usedByBindings`, `plainInherits`, `bindingsOf`, `children`, `universe`.
-`isAtom` says whether a node never needs parentheses.
+`isAtom` says whether a node never needs parentheses, `isBool` whether it's sure to be a bool,
+and `precedence` and `precedenceOf "++"` how loosely a node or an operator binds.
 Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
 Add the check to `defaultChecks` in `src/Checks.hs`, or to `src/Checks/Nixpkgs.hs` or `src/Checks/Nixvim.hs`
 if it's only right there, and a `tests/NAME.nix` for it.

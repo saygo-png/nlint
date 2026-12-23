@@ -3,7 +3,7 @@ module Checks (defaultChecks) where
 
 import Check
 import Data.Char (isSpace)
-import Data.List (groupBy, unsnoc)
+import Data.List (groupBy, lookup, unsnoc)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -46,6 +46,19 @@ defaultChecks =
   , mergeInherits
   , boolIf
   , impureFetch
+  , avoidWith
+  , doubleNegation
+  , sameBranches
+  , nestedIf
+  , emptyLength
+  , singletonElem
+  , anyEqual
+  , hoistNot
+  , identityMap
+  , fuseConcatMap
+  , concatListLiterals
+  , manualFold
+  , elemAtZero
   ]
 
 -- | @!true@ is @false@.
@@ -238,12 +251,16 @@ boolComparison = Check "boolComparison" $ \case
       negated <- ("!" <>) <$> atomCode x
       withoutFix $ replace e negated ("Comparing with a bool literal is a roundabout " <> code "!")
 
--- | @!(a == b)@ is @(a != b)@.
+-- | @!(a == b)@ is @(a != b)@, and likewise for the other comparisons. Nix itself reads @a <= b@ as @!(b < a)@.
 boolSimplification :: Check
 boolSimplification = Check "boolSimplification" $ \case
-  e@(Not inner@(Equal a _)) ->
-    suggest e (code "!=" <> " says it directly") [remove (e `upTo` inner), tokenAfter a "==" `becomes` "!="]
+  e@(Not inner@(Binary op a _)) -> do
+    Just opposite <- pure (lookup op opposites)
+    suggest e (code opposite <> " says it directly") [remove (e `upTo` inner), tokenAfter a op `becomes` opposite]
   _ -> pass
+  where
+    opposites :: [(Text, Text)]
+    opposites = [("==", "!="), ("!=", "=="), ("<", ">="), (">=", "<"), (">", "<="), ("<=", ">")]
 
 -- | @builtins.toPath@ is deprecated.
 deprecatedToPath :: Check
@@ -324,12 +341,20 @@ uselessHasAttr = Check "uselessHasAttr" $ \case
     replace e (selected <> " or " <> fallbackCode) ("This is what " <> code "or" <> " is for")
   _ -> pass
 
--- | @f (x)@, @a = (f x);@ and @let in (f x)@.
+-- | @f (x)@, @a = (f x);@, @let in (f x)@, @if (a == b) then (f x) else y@, @x: (f x)@,
+-- @with (f x); y@ and @(f x) y@.
 uselessParens :: Check
 uselessParens = Check "uselessParens" $ \e -> do
   let atoms = filter isAtom (children e)
-      values = [value | NamedVar _ value _ <- bindingsOf e] <> [body | Let _ body <- [e]]
-  forEach (atoms <> values) $ \x -> do
+      delimited = case e of
+        Let _ body -> [body]
+        If c yes no -> [c, yes, no]
+        With scope body -> [scope, body]
+        Expr{node = NAbs _ body} -> [body]
+        App f@(App _ _) _ -> [f]
+        _ -> [value | NamedVar _ value _ <- bindingsOf e]
+  -- An atom can be delimited too, which gives the same idea twice, and only one is kept.
+  forEach (atoms <> delimited) $ \x -> do
     guard (hasParens x)
     -- @(x.a) or b@ is @x.a@ applied to a function called @or@.
     Nothing <- optional (tokenAfter x "or")
@@ -361,17 +386,38 @@ mergeInherits = Check "mergeInherits" $ \e -> do
       suggest kept "One inherit can take all of these" (Range afterNames afterNames `becomes` foldMap (separator <>) names : [remove b | Just (_, b) <- rest])
     _ -> pass
 
--- | @if c then true else false@ is @c@, and @if c then false else true@ is @!c@.
+-- | @if c then true else false@ is @c@, @if c then true else x@ is @c || x@, and likewise for @&&@ and @!c@.
 boolIf :: Check
 boolIf = Check "boolIf" $ \case
   -- Unless c is a bool, which the if would complain about.
-  e@(If c (Bool True) (Bool False)) -> do
-    condition <- sourceOf c
-    withoutFix $ replace e condition "This is the condition itself"
+  e@(If c (Bool True) (Bool False)) -> fixOnlyIf (isBool c) $ unwrap e c "This is the condition itself"
   e@(If c (Bool False) (Bool True)) -> do
-    negated <- ("!" <>) <$> atomCode c
-    withoutFix $ replace e negated ("This is the condition, negated with " <> code "!")
+    (negated, binds) <- negation c
+    fixOnlyIf (isBool c) $ rewrite e [c.range] binds negated ("This is the condition, negated with " <> code "!")
+  If _ (Bool _) (Bool _) -> pass
+  e@(If c (Bool True) x) -> (,precedence c) <$> sourceOf c >>= combined e c "||" x
+  e@(If c x (Bool False)) -> (,precedence c) <$> sourceOf c >>= combined e c "&&" x
+  e@(If c (Bool False) x) -> negation c >>= combined e c "&&" x
+  e@(If c x (Bool True)) -> negation c >>= combined e c "||" x
   _ -> pass
+  where
+    negation = \case
+      Not x -> (,precedence x) <$> sourceOf x
+      x -> (,precedenceOf "!") . ("!" <>) <$> operand (precedenceOf "!") x
+    combined e c op x (condition, binds) = do
+      guard (isBool x || couldBeBool x)
+      xCode <- operand (precedenceOf op - 1) x
+      let new = (if binds <= precedenceOf op then condition else "(" <> condition <> ")") <> " " <> op <> " " <> xCode
+      -- An operator would complain about an x that isn't a bool.
+      fixOnlyIf (isBool x) $ rewrite e [c.range, x.range] (precedenceOf op) new ("This is what " <> code op <> " is for" <> (if isBool x then "" else ", if the other branch is a bool"))
+    couldBeBool = \case
+      Null -> False
+      Sym _ -> True
+      Expr{node = NSelect{}} -> True
+      App (Sym "throw") _ -> False
+      App (Sym "abort") _ -> False
+      App _ _ -> True
+      _ -> False
 
 -- | @fetchTarball url@ and @fetchurl url@ without a hash, @fetchGit@ without a @rev@,
 -- and @import <nixpkgs>@ depend on more than the file: what's online now, or NIX_PATH.
@@ -395,6 +441,222 @@ impureFetch = Check "impureFetch" $ \case
       shadowed <- isBound name
       guard (not shadowed)
       pure name
+
+-- | @with lib; x@ hides where the names in @x@ come from.
+avoidWith :: Check
+avoidWith = Check "avoidWith" $ \case
+  e@(With scope _) ->
+    report
+      (tokenAt e "with" `through` scope)
+      ("A " <> code "with" <> " makes it unclear where names come from, " <> code "inherit" <> " them or write the set they're in")
+  _ -> pass
+
+-- | @!(!x)@ is @x@.
+doubleNegation :: Check
+doubleNegation = Check "doubleNegation" $ \case
+  -- Unless x isn't a bool, which ! would complain about.
+  e@(Not (Not x)) -> do
+    called <- optional (callsPredicate x)
+    fixOnlyIf (isBool x || isJust called) $ unwrap e x "Negating twice does nothing"
+  _ -> pass
+  where
+    -- What anyEqual and hoistNot leave after a !.
+    callsPredicate x = do
+      App (App f _) _ <- pure x
+      asum [function name f | name <- ["any", "all", "elem"]]
+
+-- | @if c then x else x@ is @x@.
+sameBranches :: Check
+sameBranches = Check "sameBranches" $ \case
+  e@(If _ yes no) -> do
+    equal <- sameCode yes no
+    guard equal
+    -- The condition could throw.
+    withoutFix $ unwrap e yes "Both branches are the same"
+  _ -> pass
+
+-- | @if a then x else if b then x else y@ is @if a || b then x else y@,
+-- and @if a then if b then x else y else y@ is @if a && b then x else y@.
+nestedIf :: Check
+nestedIf = Check "nestedIf" $ \case
+  e@(If a x inner@(If b x' y)) -> do
+    equal <- sameCode x x'
+    different <- not <$> sameCode x' y
+    guard (equal && different)
+    joined e a "||" b [Range a.extent.end x.extent.end, Range x'.extent.end inner.range.end]
+  e@(If a inner@(If b x y) y') -> do
+    equal <- sameCode y y'
+    different <- not <$> sameCode x y
+    guard (equal && different)
+    joined e a "&&" b [Range a.extent.end inner.extent.begin, x.extent, Range inner.extent.end e.range.end]
+  _ -> pass
+  where
+    -- The ranges are what goes after the condition.
+    joined e a op b rest = do
+      condition <- (\aCode bCode -> aCode <> " " <> op <> " " <> bCode) <$> operand (precedenceOf op) a <*> operand (precedenceOf op - 1) b
+      restCode <- T.concat <$> traverse sourceOf rest
+      rewrite e (a.range : b.range : rest) loosest ("if " <> condition <> restCode) "One if can check both conditions"
+
+-- | @builtins.length x == 0@ is @x == [ ]@.
+emptyLength :: Check
+emptyLength = Check "emptyLength" $ \case
+  e@(Binary op a b) -> compared e op a b <|> (flipped op >>= \op' -> compared e op' b a)
+  _ -> pass
+  where
+    compared e op a b = do
+      App f x <- pure a
+      _ <- function "length" f
+      number <- sourceOf b
+      Just new <- pure (lookup (op, number) comparisons)
+      xCode <- operand (precedenceOf "<") x
+      rewrite e [x.range] (precedenceOf new) (xCode <> " " <> new <> " [ ]") "Comparing with an empty list says it directly"
+    comparisons :: [((Text, Text), Text)]
+    comparisons = [(("==", "0"), "=="), (("<", "1"), "=="), (("<=", "0"), "=="), (("!=", "0"), "!="), ((">", "0"), "!="), ((">=", "1"), "!=")]
+    flipped op = do
+      Just op' <- pure (lookup op [("==", "=="), ("!=", "!="), ("<", ">"), (">", "<"), ("<=", ">="), (">=", "<=")])
+      pure op'
+
+-- | @builtins.elem x [ y ]@ is @x == y@.
+singletonElem :: Check
+singletonElem = Check "singletonElem" $ \case
+  e@(App (App f x) (List [y])) -> do
+    _ <- function "elem" f
+    new <- (\xCode yCode -> xCode <> " == " <> yCode) <$> operand (precedenceOf "<") x <*> operand (precedenceOf "<") y
+    rewrite e [x.range, y.range] (precedenceOf "==") new ("With one element this is " <> code "==")
+  _ -> pass
+
+-- | @builtins.any (x: x == y)@ is @builtins.elem y@, and @builtins.all (x: x != y) xs@ is @!builtins.elem y xs@.
+anyEqual :: Check
+anyEqual = Check "anyEqual" $ \case
+  e@(App f (Lambda x (Equal a b))) -> do
+    named <- function "any" f
+    y <- other x a b
+    yCode <- atomCode y
+    rewrite e [y.range] 2 (named "elem" <> " " <> yCode) why
+  e@(App (App f (Lambda x (NotEqual a b))) xs) -> do
+    named <- function "all" f
+    y <- other x a b
+    yCode <- atomCode y
+    xsCode <- sourceOf xs.extent
+    rewrite e [y.range, xs.range] (precedenceOf "!") ("!" <> named "elem" <> " " <> yCode <> " " <> xsCode) why
+  _ -> pass
+  where
+    why = "This is what " <> code "elem" <> " is for"
+    -- What x is compared with.
+    other x a b = do
+      y : _ <- pure ([b | Sym x' <- [a], x == x'] <> [a | Sym x' <- [b], x == x'])
+      guard (not (y `uses` x))
+      pure y
+
+-- | @builtins.any (x: !p x) xs@ is @!builtins.all (x: p x) xs@, and the other way round.
+hoistNot :: Check
+hoistNot = Check "hoistNot" $ \case
+  e@(App (App f (Lambda x (Not p))) xs) -> do
+    (named, opposite) <- ((,"all") <$> function "any" f) <|> ((,"any") <$> function "all" f)
+    pCode <- sourceOf p
+    xsCode <- sourceOf xs.extent
+    rewrite
+      e
+      [p.range, xs.range]
+      (precedenceOf "!")
+      ("!" <> named opposite <> " (" <> x <> ": " <> pCode <> ") " <> xsCode)
+      ("One " <> code "!" <> " outside does the same")
+  _ -> pass
+
+-- | @map (x: x) xs@ is @xs@, and likewise for @mapAttrs@. @concatMap (x: x)@ is @concatLists@.
+identityMap :: Check
+identityMap = Check "identityMap" $ \case
+  e@(App (App f g) xs) | isIdentity g -> function "map" f *> unwrap e xs why
+  e@(App (App f (Lambda _ g)) xs) | isIdentity g -> function "mapAttrs" f *> unwrap e xs why
+  e@(App f g) | isIdentity g -> do
+    named <- function "concatMap" f
+    rewrite e [] 0 (named "concatLists") ("This is what " <> code "concatLists" <> " is for")
+  _ -> pass
+  where
+    why :: Text
+    why = "Mapping to the same thing does nothing"
+
+-- | @builtins.concatLists (map f xs)@ is @builtins.concatMap f xs@.
+fuseConcatMap :: Check
+fuseConcatMap = Check "fuseConcatMap" $ \case
+  e@(App f (App (App g h) xs)) -> do
+    named <- function "concatLists" f
+    _ <- function "map" g
+    new <- (\hCode xsCode -> named "concatMap" <> " " <> hCode <> " " <> xsCode) <$> sourceOf h.extent <*> sourceOf xs.extent
+    rewrite e [h.extent, xs.extent] 2 new ("This is what " <> code "concatMap" <> " is for")
+  _ -> pass
+
+-- | @builtins.concatLists [ a b ]@ is @a ++ b@.
+concatListLiterals :: Check
+concatListLiterals = Check "concatListLiterals" $ \case
+  e@(App f (List [a, b])) -> do
+    _ <- function "concatLists" f
+    new <- (\aCode bCode -> aCode <> " ++ " <> bCode) <$> operand (precedenceOf "++" - 1) a <*> operand (precedenceOf "++") b
+    rewrite e [a.range, b.range] (precedenceOf "++") new (code "++" <> " joins two lists")
+  _ -> pass
+
+-- | @builtins.foldl' (acc: x: acc ++ f x) [ ]@ is @builtins.concatMap (x: f x)@, which doesn't copy the list
+-- for every element, and likewise @&&@ and @||@ are @all@ and @any@.
+manualFold :: Check
+manualFold = Check "manualFold" $ \case
+  e@(App (App f (Lambda a (Lambda b (Binary op l r)))) initial) -> do
+    -- What each element adds: the right side in a left fold and the left side in a right fold.
+    (named, acc, x, soFar, item) <-
+      ((,a,b,l,r) <$> (function "foldl'" f <|> function "foldl" f)) <|> ((,b,a,r,l) <$> function "foldr" f)
+    Sym acc' <- pure soFar
+    guard (acc == acc' && acc /= x && not (item `uses` acc))
+    name <- case (op, initial) of
+      ("++", List []) -> pure "concatMap"
+      ("&&", Bool True) -> pure "all"
+      ("||", Bool False) -> pure "any"
+      _ -> empty
+    itemCode <- sourceOf item
+    let concatenated = name == "concatMap" && isSym x item
+        new = if concatenated then named "concatLists" else named name <> " (" <> x <> ": " <> itemCode <> ")"
+    rewrite e [item.range] (if concatenated then 0 else 2) new ("This is what " <> code (if concatenated then "concatLists" else name) <> " is for")
+  _ -> pass
+
+-- | @builtins.elemAt xs 0@ is @builtins.head xs@.
+elemAtZero :: Check
+elemAtZero = Check "elemAtZero" $ \case
+  e@(App (App f xs) index) -> do
+    named <- function "elemAt" f
+    "0" <- sourceOf index
+    xsCode <- sourceOf xs.extent
+    rewrite e [xs.extent] 2 (named "head" <> " " <> xsCode) ("This is what " <> code "head" <> " is for")
+  _ -> pass
+
+-- | Matches the builtin, written @builtins.name@, @lib.name@ as nixpkgs' lib has it too, or only @name@ if it's
+-- in the global scope. Gives how to write another one the same way.
+--
+-- > named <- function "concatLists" f  -- for lib.concatLists, named "concatMap" is lib.concatMap
+function :: Text -> Expr -> Lint (Text -> Text)
+function name = \case
+  Select (Sym "lib") [name'] | name == name' -> do
+    -- Not where lib itself is defined, like nixpkgs' lib/lists.nix.
+    defining <- isDefined name
+    guard (not defining)
+    pure ("lib." <>)
+  Sym name' | name == name' && name `Set.member` alwaysInScope -> do
+    shadowed <- isBound name
+    guard (not shadowed)
+    pure ("builtins." <>)
+  f -> do
+    name' <- builtin f
+    guard (name == name')
+    pure ("builtins." <>)
+
+isSym :: Text -> Expr -> Bool
+isSym name = \case
+  Sym name' -> name == name'
+  _ -> False
+
+-- | Whether the node is @x: x@ or @lib.id@.
+isIdentity :: Expr -> Bool
+isIdentity = \case
+  Lambda x body -> isSym x body
+  Select (Sym "lib") ["id"] -> True
+  _ -> False
 
 -- | The two list or set literals as one, laid out like the first.
 mergeLiterals :: Expr -> Expr -> Expr -> Text -> Lint ()

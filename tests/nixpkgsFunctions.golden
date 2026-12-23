@@ -1,0 +1,46 @@
+4:13-4:41 fuseLibMap "lib.concatStrings (map f xs)" -> "lib.concatMapStrings f xs" (fix)
+5:15-5:65 fuseLibMap "lib.concatStringsSep \", \" (map (x: \"${x}\") (f xs))" -> "lib.concatMapStringsSep \", \" (x: \"${x}\") (f xs)" (fix)
+6:13-6:62 fuseLibMap "builtins.concatStringsSep \",\" (builtins.map f xs)" -> "lib.concatMapStringsSep \",\" f xs" (fix)
+6:44-6:56 globalBuiltins "builtins.map" -> "map" (fix)
+7:12-7:73 fuseLibMap "builtins.attrValues (builtins.mapAttrs (name: value: name) a)" -> "lib.mapAttrsToList (name: value: name) a" (fix)
+7:58-7:63 unusedArg "value" -> "_" (fix)
+10:9-10:42 manualLast "lib.head (lib.reverseList (f xs))" -> "lib.last (f xs)" (fix)
+13:14-13:47 manualReplicate "builtins.genList (_: f a) (n + 1)" -> "lib.replicate (n + 1) (f a)" (fix)
+14:31-14:37 etaReduce "i: f i" -> "f" (no fix)
+18:6-18:28 manualMax "if a > b then a else b" -> "lib.max a b" (fix)
+19:6-19:28 manualMax "if a > b then b else a" -> "lib.min b a" (fix)
+20:6-20:28 manualMax "if a < b then a else b" -> "lib.min a b" (fix)
+21:6-21:28 manualMax "if a < b then b else a" -> "lib.max b a" (fix)
+22:6-22:29 manualMax "if a >= b then a else b" -> "lib.max b a" (fix)
+23:6-23:29 manualMax "if a >= b then b else a" -> "lib.min a b" (fix)
+24:6-24:29 manualMax "if a <= b then a else b" -> "lib.min b a" (fix)
+25:6-25:29 manualMax "if a <= b then b else a" -> "lib.max a b" (fix)
+--- fixed
+{ lib, a, b, f, n, xs, ... }:
+{
+  # fuseLibMap
+  strings = lib.concatMapStrings f xs;
+  separated = lib.concatMapStringsSep ", " (x: "${x}") (f xs);
+  builtin = lib.concatMapStringsSep "," f xs;
+  values = lib.mapAttrsToList (name: _: name) a;
+
+  # manualLast
+  end = lib.last (f xs);
+
+  # manualReplicate
+  repeated = lib.replicate (n + 1) (f a);
+  indexed = builtins.genList (i: f i) n;
+
+  # manualMax
+  bigger = [
+    (lib.max a b)
+    (lib.min b a)
+    (lib.min a b)
+    (lib.max b a)
+    (lib.max b a)
+    (lib.min a b)
+    (lib.min b a)
+    (lib.max a b)
+    (if a <= b then b else n)
+  ];
+}
