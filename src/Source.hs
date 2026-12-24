@@ -37,6 +37,7 @@ data Source = Source
   , lineStarts :: ~(UArray Int Int)
   -- ^ The offset of the first character of each line, by its number. Only worked out for a file with ideas.
   }
+  deriving stock (Show, Eq)
 
 -- | Indexes the text.
 mkSource :: Text -> Source

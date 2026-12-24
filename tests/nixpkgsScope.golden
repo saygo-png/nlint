@@ -1,0 +1,63 @@
+4:10-4:34 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (no fix)
+5:14-5:26 unusedArg "{ lib, ... }" -> "{  ... }" (fix)
+5:28-5:52 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (fix)
+6:15-6:18 unusedArg "lib" -> "_" (fix)
+6:26-6:50 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (fix)
+7:10-7:21 unusedArg "{ ... }@lib" -> "{ ... }" (fix)
+7:10-7:21 redundantPatternBind "{ ... }@lib" -> "lib" (fix)
+7:23-7:47 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (fix)
+8:15-8:31 unusedLetBind "inherit (c) lib;" -> "" (fix)
+8:35-8:59 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (fix)
+9:20-9:32 unusedLetBind "lib = c.lib;" -> "" (fix)
+9:20-9:32 manualInheritFrom "lib = c.lib;" -> "inherit (c) lib;" (fix)
+9:37-9:61 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (fix)
+11:22-11:44 optionalIf "if c then { } else { }" -> "lib.optionalAttrs c { }" (no fix)
+11:22-11:44 sameBranches "if c then { } else { }" -> "{ }" (no fix)
+12:38-12:62 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (no fix)
+13:27-13:51 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (no fix)
+14:12-14:15 unneededRec "rec" -> "" (fix)
+14:18-14:30 manualInheritFrom "lib = c.lib;" -> "inherit (c) lib;" (fix)
+14:35-14:59 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (fix)
+15:16-15:28 manualInheritFrom "lib = c.lib;" -> "inherit (c) lib;" (fix)
+15:33-15:57 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (no fix)
+17:11-17:17 avoidWith "with c" -> none (no fix)
+17:22-17:46 optionalIf "if c then [ 1 ] else [ ]" -> "lib.optional c 1" (no fix)
+19:10-19:16 avoidWith "with c" -> none (no fix)
+19:18-19:46 manualLast "lib.head (lib.reverseList c)" -> "lib.last c" (fix)
+20:11-20:17 avoidWith "with c" -> none (no fix)
+20:19-20:47 optionalIf "if c then [ lib.x ] else [ ]" -> "lib.optional c lib.x" (fix)
+22:16-22:54 optionalIf "if c then [ (with c; lib.x) ] else [ ]" -> "lib.optional c (with c; lib.x)" (no fix)
+22:29-22:35 avoidWith "with c" -> none (no fix)
+23:19-23:48 optionalIf "if c then { a = 1; } else { }" -> "lib.optionalAttrs c { a = 1; }" (no fix)
+24:13-24:25 unusedArg "{ lib, ... }" -> "{  ... }" (fix)
+24:38-24:67 mkIfConfig "if c then { a = 1; } else { }" -> "lib.mkIf c { a = 1; }" (fix)
+25:17-25:29 deprecatedLib "stdenv.lib.x" -> "lib.x" (no fix)
+25:31-25:38 unusedArg "{ lib }" -> "{  }" (no fix)
+25:40-25:52 deprecatedLib "stdenv.lib.x" -> "lib.x" (fix)
+--- fixed
+# lib is only in scope in some of these, and only those are fixed.
+{ c, ... }: {
+  other = { lib }: lib.x;
+  none = if c then [ 1 ] else [ ];
+  argument = { lib, ... }: lib.optional c 1;
+  argument2 = lib: { a = lib.optional c 1; };
+  args = lib: lib.optional c 1;
+  letIn = let inherit (c) lib; in lib.optional c 1;
+  letBinding = let inherit (c) lib; x = lib.optional c 1; in x;
+  # Using lib to define lib doesn't end.
+  itself = let lib = if c then { } else { }; in lib;
+  itself2 = let lib = c.lib // { a = if c then [ 1 ] else [ ]; }; in lib;
+  itself3 = { lib ? { a = if c then [ 1 ] else [ ]; } }: lib;
+  recSet = rec { inherit (c) lib; x = lib.optional c 1; };
+  plainSet = { inherit (c) lib; x = if c then [ 1 ] else [ ]; };
+  # It could come from the with, or not.
+  withs = with c; [ (if c then [ 1 ] else [ ]) ];
+  # Here it has to, as it's used already.
+  used = with c; lib.last c;
+  used2 = with c; lib.optional c lib.x;
+  # But not here.
+  usedInside = if c then [ (with c; lib.x) ] else [ ];
+  module.config = if c then { a = 1; } else { };
+  modules = { lib, ... }: { config = lib.mkIf c { a = 1; }; };
+  stdenvLib = [ stdenv.lib.x ({ lib }: lib.x) ];
+}

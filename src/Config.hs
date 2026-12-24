@@ -7,11 +7,13 @@ module Config (
 
   -- * Files
   parseConfig,
+  parseConfigs,
   loadConfig,
   globalConfigs,
   findConfig,
   relativeTo,
   knownCheck,
+  ruleNames,
   defaultYaml,
 ) where
 
@@ -24,6 +26,7 @@ import Data.YAML qualified as Y
 import Idea (Severity (..))
 import Lint
 import Relude hiding (group)
+import Rules
 import System.Directory (XdgDirectory (..), XdgDirectoryList (..), canonicalizePath, doesFileExist, getCurrentDirectory, getXdgDirectory, getXdgDirectoryList)
 import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, takeDirectory, takeFileName, (</>))
 import System.FilePattern (FilePattern, (?==))
@@ -44,36 +47,48 @@ instance Semigroup Config where
 instance Monoid Config where
   mempty = Config [] [] []
 
--- | How severe ideas are, like @warn: {name: etaReduce, within: tests}@.
+-- | How severe ideas are, like @warn: {name: etaReduce, within: tests}@,
+-- or a new check, like @warn: {name: useMkIf, lhs: a, rhs: b}@.
 data Rule = Rule
   { severity :: Severity
   , names :: [Text]
   -- ^ The checks it's about, or none for every check that's on.
   , within :: Maybe [FilePattern]
   -- ^ The files and directories it's about, if not all of them.
+  , pattern' :: Maybe Pattern
+  -- ^ What to look for, if it's a new check, which has the only name.
   }
   deriving stock (Show, Eq)
 
 -- | What to look for in the file, given as 'relativeTo' the config: the default checks and those of the groups,
 -- of the config or on for other reasons, as the rules say. A rule that names a check turns it on
 -- without its group, but one for every check doesn't, as groups would be wrong for some files.
+-- The checks the config adds are on from where they are in it.
 lintsFor :: Config -> [Group] -> FilePath -> Lints
 lintsFor config alsoOn path =
   mkLints
-    [ (check, severity)
-    | (group, checks) <- allChecks
-    , check <- checks
-    , Just severity <- [classify check.name (if maybe True isOn group then Just Hint else Nothing)]
-    , severity /= Ignore
-    ]
-    (fromMaybe Error (classify nixError (Just Error)))
+    ( [ (check, severity)
+      | (group, checks) <- allChecks
+      , check <- checks
+      , Just severity <- [classify rules check.name (if maybe True isOn group then Just Hint else Nothing)]
+      , severity /= Ignore
+      ]
+        <> [ (ruleCheck name pattern', severity)
+           | rule@Rule{pattern' = Just pattern', names = [name]} : later <- tails rules
+           , Just severity <- [classify later name (Just rule.severity)]
+           , severity /= Ignore
+           ]
+    )
+    (fromMaybe Error (classify rules nixError (Just Error)))
   where
     isOn group = group `elem` alsoOn || Map.lookup group groups == Just True
     groups = Map.fromList config.groups
     rules = [rule | rule <- config.rules, maybe True (any (`covers` path)) rule.within]
     -- Nothing is for a check that's off.
-    classify name initial = foldl' (apply name) initial rules
+    classify after name initial = foldl' (apply name) initial after
     apply name before rule
+      -- Another check, which can have the same name.
+      | isJust rule.pattern' = before
       | null rule.names = rule.severity <$ before
       | name `elem` rule.names = Just rule.severity
       | otherwise = before
@@ -89,24 +104,40 @@ type Parser = Either (Pos, Text)
 
 -- | Reads a config, or says what's wrong with it. The path is for the message.
 parseConfig :: FilePath -> LByteString -> Either Text Config
-parseConfig path = first located . (first (second toText) . Y.decodeNode >=> foldMapM (\(Y.Doc root) -> parseItems root))
+parseConfig path yaml = parseConfigs [(path, yaml)]
+
+-- | Reads configs that go together, the later ones overriding the earlier.
+-- Each can name the checks that any of them adds.
+parseConfigs :: [(FilePath, LByteString)] -> Either Text Config
+parseConfigs files = do
+  docs <- concat <$> forM files (\(path, yaml) -> first (located path . second toText) (map (path,) <$> Y.decodeNode yaml))
+  let parsed known = foldMapM (\(path, Y.Doc root) -> first (located path) (parseItems known root)) docs
+  -- The first time only for the names.
+  added <- ruleNames <$> parsed Nothing
+  parsed (Just added)
   where
-    located (pos, why) = toText path <> ":" <> show pos.posLine <> ":" <> show (pos.posColumn + 1) <> ": " <> why
+    located path (pos, why) = toText path <> ":" <> show pos.posLine <> ":" <> show (pos.posColumn + 1) <> ": " <> why
+
+-- | The names of the checks the config adds.
+ruleNames :: Config -> [Text]
+ruleNames config = ordNub [name | Rule{pattern' = Just _, names} <- config.rules, name <- names]
 
 -- | The settings of a list, or a single one. An empty file has none.
-parseItems :: Node Pos -> Parser Config
-parseItems = \case
+-- With the names of the checks that configs add, or without them any name will do.
+parseItems :: Maybe [Text] -> Node Pos -> Parser Config
+parseItems added = \case
   Scalar _ SNull -> pure mempty
-  node -> foldMapM parseItem (items node)
+  node -> foldMapM (parseItem added) (items node)
 
-parseItem :: Node Pos -> Parser Config
-parseItem node =
+parseItem :: Maybe [Text] -> Node Pos -> Parser Config
+parseItem added node =
   fields node >>= \case
     [(pos, key, value)]
       | key == "arguments" -> (\arguments -> mempty{arguments}) <$> strings value
       | key == "group" -> (\group -> mempty{groups = [group]}) <$> parseGroup value
-      | Just severity <- severityNamed key -> (\rule -> mempty{rules = [rule]}) <$> parseRule severity value
-      | otherwise -> Left (pos, "Expected ignore, hint, suggest, warn, error, group or arguments, but got " <> key)
+      | Just severity <- severityNamed key -> (\rule -> mempty{rules = [rule]}) <$> parseRule added severity value
+      | key == "functions" -> (\rules -> mempty{rules}) <$> foldMapM parseFunction (items value)
+      | otherwise -> Left (pos, "Expected ignore, hint, suggest, warn, error, functions, group or arguments, but got " <> key)
     several -> Left (nodePos node, "Expected one setting an item, but got " <> show (length several))
 
 parseGroup :: Node Pos -> Parser (Group, Bool)
@@ -125,25 +156,84 @@ parseGroup node = do
       Scalar _ (SBool b) -> pure b
       other -> Left (nodePos other, "Expected true or false")
 
-parseRule :: Severity -> Node Pos -> Parser Rule
-parseRule severity node = do
-  given <- onlyFields ["name", "within"] node
-  names <- foldMapM (traverse checkName . items) (Map.lookup "name" given)
-  within <- traverse (fmap (map toPattern) . strings) (Map.lookup "within" given)
-  pure Rule{..}
+parseRule :: Maybe [Text] -> Severity -> Node Pos -> Parser Rule
+parseRule added severity node =
+  fields node >>= \given -> case find (\(_, key, _) -> key == "lhs") given of
+    Just (_, _, lhsNode) -> parseNewCheck severity lhsNode node
+    Nothing -> do
+      allowed <- onlyFields ["name", "within"] node
+      names <- foldMapM (traverse checkName . items) (Map.lookup "name" allowed)
+      within <- traverse paths (Map.lookup "within" allowed)
+      pure Rule{pattern' = Nothing, ..}
   where
     checkName nameNode = do
       name <- string nameNode
-      first (nodePos nameNode,) (knownCheck name)
-    toPattern (toString -> path) = case dropTrailingPathSeparator (normalise path) of
+      maybe (pure name) (\new -> first (nodePos nameNode,) (knownCheck new name)) added
+
+-- | A check that finds the code of the first node, from the fields of the second.
+parseNewCheck :: Severity -> Node Pos -> Node Pos -> Parser Rule
+parseNewCheck severity lhsNode node = do
+  given <- onlyFields ["lhs", "rhs", "side", "name", "note", "within"] node
+  lhs <- code lhsNode
+  at lhsNode (checkLhs lhs)
+  side <- forM (Map.lookup "side" given) $ \sideNode -> do
+    side <- code sideNode
+    side <$ at sideNode (checkSide lhs side)
+  rhs <- forM (Map.lookup "rhs" given) $ \rhsNode -> do
+    rhs <- code rhsNode
+    rhs <$ at rhsNode (checkRhs lhs side rhs)
+  name <- maybe (pure (guessName lhs rhs)) newName (Map.lookup "name" given)
+  note <- traverse (fmap unwords . strings) (Map.lookup "note" given)
+  within <- traverse paths (Map.lookup "within" given)
+  pure Rule{severity, names = [name], within, pattern' = Just Pattern{..}}
+
+-- | Functions to avoid, like @{name: lib.mkForce, within: hosts, message: why}@, but for the files they're allowed within.
+parseFunction :: Node Pos -> Parser [Rule]
+parseFunction node = do
+  given <- onlyFields ["name", "within", "message"] node
+  nameNodes <- maybe (Left (nodePos node, "Expected the name of the function")) (pure . items) (Map.lookup "name" given)
+  note <- traverse (fmap unwords . strings) (Map.lookup "message" given)
+  allowed <- foldMapM paths (Map.lookup "within" given)
+  fmap concat . forM nameNodes $ \nameNode -> do
+    lhs <- code nameNode
+    at nameNode (checkLhs lhs)
+    let names = [guessName lhs Nothing]
+    pure
+      $ Rule{severity = Warning, names, within = Nothing, pattern' = Just Pattern{lhs, rhs = Nothing, side = Nothing, note}}
+      : [Rule{severity = Ignore, names, within = Just allowed, pattern' = Nothing} | not (null allowed)]
+
+-- | The name for a new check, which nlint's own can't have.
+newName :: Node Pos -> Parser Text
+newName node = do
+  name <- string node
+  when (name `elem` checkNames) $ Left (nodePos node, "There's already a check called " <> name)
+  pure name
+
+-- | The Nix code in a string.
+code :: Node Pos -> Parser Code
+code node = do
+  text <- first (second (const "Expected code in quotes, like \"null\"")) (string node)
+  at node (parseCode text)
+
+-- | Puts what's wrong at the node.
+at :: Node Pos -> Either Text a -> Parser a
+at node = first (nodePos node,)
+
+-- | Files and directories.
+paths :: Node Pos -> Parser [FilePattern]
+paths = fmap (map (toPattern . toString)) . strings
+  where
+    toPattern path = case dropTrailingPathSeparator (normalise path) of
       "." -> "**"
       normal -> normal
 
--- | The name, if there's a check called that.
-knownCheck :: Text -> Either Text Text
-knownCheck name
-  | name `elem` checkNames = Right name
-  | otherwise = Left (unknown "check" name [known | known <- checkNames, T.toLower known == T.toLower name])
+-- | The name, if there's a check called that, of nlint's own or the given ones.
+knownCheck :: [Text] -> Text -> Either Text Text
+knownCheck added name
+  | name `elem` names = Right name
+  | otherwise = Left (unknown "check" name [known | known <- names, T.toLower known == T.toLower name])
+  where
+    names = checkNames <> added
 
 -- | As in hlint's config.
 severityNamed :: Text -> Maybe Severity
@@ -205,8 +295,8 @@ loadConfig given = do
   here <- canonicalizePath =<< getCurrentDirectory
   globals <- globalConfigs
   (root, files) <- if null given then maybe (here, []) (second one) <$> findConfig here globals else pure (here, given)
-  configs <- forM files $ \file -> parseConfig file <$> readFileLBS file
-  pure ((root,) . mconcat <$> sequence configs)
+  configs <- forM files $ \file -> (file,) <$> readFileLBS file
+  pure ((root,) <$> parseConfigs configs)
 
 -- | Where a global config can be, best first: @nlint\/config.yaml@ in the user's XDG config directory,
 -- @~\/.config@ unless @XDG_CONFIG_HOME@ is set, and then in the system's, of @XDG_CONFIG_DIRS@.
@@ -235,8 +325,9 @@ relativeTo root file = do
   pure (makeRelative root (dir </> takeFileName file))
 
 -- | A config to start from, which ignores the checks with ideas, given with how many.
+-- Those of another config's rules aren't there to ignore.
 defaultYaml :: Map Text Int -> Text
-defaultYaml found =
+defaultYaml ideas =
   T.unlines
     $ [ "# nlint configuration file"
       , "# https://github.com/saygo-png/nlint"
@@ -270,4 +361,13 @@ defaultYaml found =
        , "# Only run the checks you pick"
        , "# - ignore: {}"
        , "# - warn: {name: [unusedLetBind, uselessParens]}"
+       , ""
+       , "# Add checks of your own. A name of one letter stands for any code"
+       , "# - warn: {name: useFinalPrev, lhs: \"self: super: x\", rhs: \"final: prev: x\"}"
+       , "# - error: {name: noChannels, lhs: <nixpkgs>, note: Use the flake's nixpkgs}"
+       , ""
+       , "# Functions to avoid, but for some files"
+       , "# - functions: [{name: lib.mkForce, within: hosts, message: Set a priority with mkOverride}]"
        ]
+  where
+    found = Map.restrictKeys ideas (fromList checkNames)

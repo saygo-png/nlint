@@ -3,6 +3,7 @@
 module Fix (attempts, applyEdits) where
 
 import Data.Char (isSpace)
+import Data.List (partition)
 import Data.Text qualified as T
 import Idea
 import Relude hiding (span)
@@ -11,12 +12,15 @@ import Source (byteLength, dropBytes, takeBytes)
 -- | The texts to try in a round of fixes, best first, with the ideas each one fixes:
 -- every fixable idea whose edits don't overlap another's, then each on its own,
 -- as one of them may make the file fail to parse. None when no idea can be fixed.
+-- Ideas that add names go first and without the others, which could remove
+-- what binds a name because nothing used it yet.
 attempts :: Text -> [Idea] -> [([Idea], Text)]
 attempts txt ideas
   | null fixes = []
-  | otherwise = [(chosen, applyEdits txt (concatMap (.edits) chosen)) | chosen <- pickNonOverlapping fixes : map one fixes]
+  | otherwise = [(chosen, applyEdits txt (concatMap (.edits) chosen)) | chosen <- filter (not . null) [pickNonOverlapping adding, pickNonOverlapping others] <> map one fixes]
   where
     fixes = map (tidyIdea txt) (filter fixable ideas)
+    (adding, others) = partition (.addsNames) fixes
 
 -- | Applies edits, which must not overlap.
 applyEdits :: Text -> [Edit] -> Text

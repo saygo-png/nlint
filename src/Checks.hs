@@ -90,15 +90,6 @@ globalBuiltins = Check "globalBuiltins" [SelectNode] $ \e -> do
   shadowed <- isBound name
   fixOnlyIf (not shadowed) $ replace e name (code "builtins" <> " not needed because " <> code name <> " is in the global scope")
 
--- | The builtins Nix also puts in the global scope, as listed in
--- <https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md>.
-alwaysInScope :: Set Text
-alwaysInScope =
-  Set.fromList
-    . words
-    $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
-      \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
-
 -- | @let x = 1; in 2@ and @let inherit (x) a; in 2@.
 unusedLetBind :: Check
 unusedLetBind = Check "unusedLetBind" [LetNode] $ \case

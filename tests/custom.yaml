@@ -1,0 +1,36 @@
+# The rules for custom.nix, without nlint's own checks.
+- ignore: {}
+
+# The parameters keep their names, and code goes in parentheses where it needs them.
+- warn: {lhs: "lib.mkIf c (lib.mkIf d x)", rhs: lib.mkIf (c && d) x}
+- warn: {name: useForEach, lhs: "map (x: b) l", rhs: "lib.forEach l (x: b)"}
+- warn: {name: eta, lhs: "g: a: f a", rhs: "g: f"}
+- warn: {name: useFinalPrev, lhs: "self: super: x", rhs: "final: prev: x", note: Overlays take final and prev}
+- error: {name: capture, lhs: "bind v f", rhs: "let result = v; in f result"}
+
+# A part of a select, and selects as x.
+- warn: {name: useFormat, lhs: x.stdenv.system, rhs: x.stdenv.hostPlatform.system}
+- warn: {name: useLib, lhs: stdenv.lib, rhs: lib}
+- warn: {name: computed, lhs: 'packages.${x}'}
+
+# newName isn't in scope.
+- warn: {name: useNewName, lhs: oldName, rhs: newName}
+
+# Only some code.
+- warn: {name: useToString, lhs: '"${x}"', rhs: toString x, side: "!(isString x) && !(isPath x)"}
+- warn: {name: same, lhs: x ++ x}
+- warn: {name: orNull, lhs: "if x == null then y else x", side: x != y}
+- warn: {name: number, lhs: sleep x, side: isNumber x}
+
+# Sets, with and without others, in any order.
+- warn: {name: noVersion, lhs: "mkDerivation { name = x; _ = _; }", note: [Set pname, and version]}
+- warn: {name: useEnabled, lhs: "{ enable = true; }", rhs: enabled}
+- warn: {name: moduleArgs, lhs: "{ pkgs, lib, ... }: _"}
+
+# Without anything else to write.
+- error: {name: noChannels, lhs: <nixpkgs>}
+- hint: {name: noHome, lhs: '"/home/me"'}
+- functions:
+    - {name: [lib.mkForce, fetchTarball], message: Not here}
+    - {name: builtins.trace}
+    - {name: allowed, within: tests}

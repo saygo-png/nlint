@@ -49,9 +49,9 @@ data Report = Report
   deriving stock (Generic)
   deriving anyclass (NFData)
 
--- | The command line, with its help.
-parserInfo :: ParserInfo Options
-parserInfo =
+-- | The command line, with its help. Checks to ignore are read as given.
+parserInfo :: (Text -> Either Text Text) -> ParserInfo Options
+parserInfo readCheck =
   info
     (helper <*> options)
     ( progDesc "Lints Nix files, printing the ideas"
@@ -65,7 +65,7 @@ parserInfo =
       toStdout <- switch (long "stdout" <> help "With --fix, print the fixed file instead of writing it")
       json <- switch (long "json" <> help "Print the ideas as JSON, on one line")
       configs <- many (strOption (long "hint" <> metavar "FILE" <> help "Config file to use instead of .nlint.yaml"))
-      ignored <- many (option (eitherReader (first toString . knownCheck . toText)) (long "ignore" <> metavar "CHECK" <> help "Ignore a check"))
+      ignored <- many (option (eitherReader (first toString . readCheck . toText)) (long "ignore" <> metavar "CHECK" <> help "Ignore a check"))
       toDefault <- switch (long "default" <> help "Print a config file to start from, which ignores the checks that have ideas for the files")
       files <- many file
       pure Options{..}
@@ -73,11 +73,11 @@ parserInfo =
     file = strArgument (metavar "PATH..." <> help "Nix files to lint, or directories to lint every .nix file in")
 
 -- | The options, or exits with the help or what's wrong with them.
-parseArguments :: [String] -> IO Options
-parseArguments args = handleParseResult (missing =<< execParserPure defaultPrefs parserInfo args)
+parseArguments :: (Text -> Either Text Text) -> [String] -> IO Options
+parseArguments readCheck args = handleParseResult (missing =<< execParserPure defaultPrefs (parserInfo readCheck) args)
   where
     missing opts
-      | null opts.files && not opts.toDefault = Failure (parserFailure defaultPrefs parserInfo (ErrorMsg "Missing: PATH...") mempty)
+      | null opts.files && not opts.toDefault = Failure (parserFailure defaultPrefs (parserInfo readCheck) (ErrorMsg "Missing: PATH...") mempty)
       | otherwise = pure opts
 
 -- | A path to lint, or to look for files to lint in.
@@ -108,16 +108,16 @@ main = do
   -- Nix files are UTF-8 whatever the locale says.
   traverse_ (`hSetEncoding` utf8) [stdout, stderr]
   args <- getArgs
-  -- Which config to read is an argument, and the config has arguments too.
-  given <- parseArguments args
+  -- Which config to read is an argument, and the config has arguments too, and checks to name in them.
+  given <- parseArguments Right args
   (root, config) <- either (die . toString) pure =<< loadConfig given.configs
-  opts <- if null config.arguments then pure given else parseArguments (map toString config.arguments <> args)
+  opts <- if null config.arguments && null given.ignored then pure given else parseArguments (knownCheck (ruleNames config)) (map toString config.arguments <> args)
   start <- getMonotonicTime
   roots <- traverse encodeFS opts.files
   paths <- expandPaths roots
   when (opts.toStdout && (not opts.fix || length paths /= 1)) $ die "--stdout needs --fix and exactly one file"
   let groups = [Nixpkgs | opts.nixpkgs] <> [Nixvim | opts.nixvim]
-      lintsOf = lintsFor (config <> mempty{rules = [Rule Ignore opts.ignored Nothing | not (null opts.ignored)]}) groups
+      lintsOf = lintsFor (config <> mempty{rules = [Rule Ignore opts.ignored Nothing Nothing | not (null opts.ignored)]}) groups
       -- What to look for in any file, if the config doesn't look at paths. Working that out for
       -- each file takes a while, and so does resolving symlinks.
       sameLints = lintsOf ""

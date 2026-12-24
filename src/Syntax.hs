@@ -65,6 +65,7 @@ module Syntax (
   universe,
   overNodes,
   boundNames,
+  namesBoundBy,
   bindingNames,
   listBindingNames,
   defines,
@@ -91,7 +92,7 @@ data Expr = Expr
   -- ^ With the parentheses around it.
   , node :: Node Expr
   }
-  deriving stock (Generic)
+  deriving stock (Show, Eq, Generic)
   deriving anyclass (NFData)
 
 type role Node representational
@@ -125,7 +126,7 @@ data Node e
     NBinary Text e e
   | -- | @assert@, and broken parts of the file.
     NOther [e]
-  deriving stock (Generic)
+  deriving stock (Show, Eq, Generic)
   deriving anyclass (NFData)
 
 -- | Visits the expressions in the order they're written, but an @or@ default after the path.
@@ -244,7 +245,7 @@ data BindingF e
   = NamedVar (PathF e) e Range
   | -- | @inherit (scope) names;@, with where each name is.
     Inherit (Maybe e) [(Text, Range)] Range
-  deriving stock (Generic)
+  deriving stock (Show, Eq, Generic)
   deriving anyclass (NFData)
 
 instance Foldable BindingF where
@@ -267,7 +268,7 @@ data PathF e
     Names [Text]
   | -- | With a string or @${...}@ in it.
     Computed [KeyF e]
-  deriving stock (Generic)
+  deriving stock (Show, Eq, Generic)
   deriving anyclass (NFData)
 
 instance Foldable PathF where
@@ -286,7 +287,7 @@ type role KeyF representational
 
 -- | A part of an attribute path with the expressions @e@ in it.
 data KeyF e = StaticKey Text | DynamicKey [e]
-  deriving stock (Generic)
+  deriving stock (Show, Eq, Generic)
   deriving anyclass (NFData)
 
 instance Foldable KeyF where
@@ -309,7 +310,7 @@ data ParamsF e
     Param Text
   | -- | @{ formals, ... }\@args:@
     ParamSet (SetParamsF e)
-  deriving stock (Foldable, Generic)
+  deriving stock (Show, Eq, Foldable, Generic)
   deriving anyclass (NFData)
 
 type role SetParamsF representational
@@ -323,7 +324,7 @@ data SetParamsF e = SetParams
   , whole :: Range
   -- ^ All the parameters, without the @:@.
   }
-  deriving stock (Foldable, Generic)
+  deriving stock (Show, Eq, Foldable, Generic)
   deriving anyclass (NFData)
 
 -- | A formal of a set pattern, like @b ? 1@.
@@ -338,7 +339,7 @@ data FormalF e = Formal
   , removal :: Range
   -- ^ What to remove to remove it: it, its default and a comma.
   }
-  deriving stock (Foldable, Generic)
+  deriving stock (Show, Eq, Foldable, Generic)
   deriving anyclass (NFData)
 
 -- | A variable, @x@.
@@ -592,14 +593,16 @@ listParamNames = \case
 -- | Every name a let, rec set or function argument binds anywhere in the expression.
 -- Fixes that could make a name refer to something else check it, as scopes aren't tracked.
 boundNames :: Expr -> [Text]
-boundNames = overNodes (\found e -> foldl' (flip (:)) found (names e)) []
-  where
-    names e = case e.node of
-      NLet bindings _ -> listBindingNames bindings
-      NSet True bindings -> listBindingNames bindings
-      NLegacyLet bindings -> listBindingNames bindings
-      NAbs params _ -> listParamNames params
-      _ -> []
+boundNames = overNodes (\found e -> foldl' (flip (:)) found (namesBoundBy e)) []
+
+-- | The names a let, rec set or function binds for the expressions right inside it.
+namesBoundBy :: Expr -> [Text]
+namesBoundBy e = case e.node of
+  NLet bindings _ -> listBindingNames bindings
+  NSet True bindings -> listBindingNames bindings
+  NLegacyLet bindings -> listBindingNames bindings
+  NAbs params _ -> listParamNames params
+  _ -> []
 
 -- | Whether a binding defines the name.
 defines :: [Binding] -> Text -> Bool

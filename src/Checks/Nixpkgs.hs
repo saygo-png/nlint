@@ -59,8 +59,7 @@ optionalIf = Check "optionalIf" parentNodes $ \parent -> do
       defining <- isDefined function
       guard (not defining)
       new <- (\cCode xCode -> "lib." <> function <> " " <> cCode <> " " <> xCode) <$> atomCode c <*> atomCode x
-      libBound <- isBound "lib"
-      fixOnlyIf libBound $ replace e new ("This is what " <> code ("lib." <> function) <> " is for")
+      usingNames e ["lib"] $ replace e new ("This is what " <> code ("lib." <> function) <> " is for")
 
 -- | @config = if c then { ... } else { };@ in a module is @config = lib.mkIf c { ... };@.
 -- An @if@ there makes the module system evaluate @c@ to see which options there are,
@@ -73,8 +72,7 @@ mkIfConfig = Check "mkIfConfig" [SetNode] $ \case
     case no of
       Set [] -> do
         new <- (\cCode yesCode -> "lib.mkIf " <> cCode <> " " <> yesCode) <$> atomCode c <*> atomCode yes
-        libBound <- isBound "lib"
-        fixOnlyIf libBound $ replace value new why
+        usingNames value ["lib"] $ replace value new why
       _ -> report value why
   _ -> pass
 
@@ -136,8 +134,7 @@ deprecatedLib = Check "deprecatedLib" [VarNode, AppNode, SelectNode] $ \case
   e | isLib "literalExample" e -> renamed e "literalExample" "literalExpression"
   e@(Select (Sym "stdenv") ("lib" : _)) -> do
     Just rest <- T.stripPrefix "stdenv." <$> sourceOf e
-    libBound <- isBound "lib"
-    fixOnlyIf libBound $ replace e rest (code "stdenv.lib" <> " is gone, use " <> code "lib")
+    usingNames e ["lib"] $ replace e rest (code "stdenv.lib" <> " is gone, use " <> code "lib")
   -- Not fixed: types.string merges definitions by joining them, types.str doesn't.
   e@(Select (Sym "types") ["string"]) -> withoutFix $ renamed e "string" "str"
   e@(Select _ ["types", "string"]) -> withoutFix $ renamed e "string" "str"
@@ -206,8 +203,7 @@ call e function arguments = do
   defining <- isDefined function
   guard (not defining)
   argumentsCode <- traverse atomCode arguments
-  libBound <- isBound "lib"
-  fixOnlyIf libBound
+  usingNames e ["lib"]
     $ rewrite e (map (.range) arguments) 2 (T.unwords (("lib." <> function) : argumentsCode)) ("This is what " <> code ("lib." <> function) <> " is for")
 
 -- | Whether the node is @name@ or something ending in @.name@, like @lib.name@.

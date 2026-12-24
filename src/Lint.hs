@@ -127,6 +127,7 @@ lintTree lints p = do
             , to = Nothing
             , why
             , edits = []
+            , addsNames = False
             }
 
 -- | A part of a file to look for ideas in, with the precedence of its place: a node, or a node and all in it.
@@ -185,7 +186,7 @@ lintFile fixing lints path text =
     Right parsed -> do
       ideas <- lintTree lints parsed
       let linted = Linted text ideas 0 Nothing
-      evaluateNF . Right =<< if fixing then fixRounds lints 100 linted else pure linted
+      evaluateNF . Right =<< if fixing then fixRounds lints linted else pure linted
 
 -- | Lints the files, see 'lintFile'.
 lintFiles :: Bool -> [(Lints, FilePath, Text)] -> IO [Either Text Linted]
@@ -194,22 +195,23 @@ lintFiles fixing = concurrently (\(lints, path, text) -> lintFile fixing lints p
 -- | Rounds of fixes for the file until no fixable idea is left. Each applies every fix that
 -- doesn't overlap another, then lints again, as a fix can make another fixable (removing the
 -- last inherit of a let leaves an empty let) and fixes that overlapped get fixed against the new text.
-fixRounds :: Lints -> Int -> Linted -> IO Linted
-fixRounds lints rounds l
-  | isJust l.problem || not (any fixable l.ideas) = pure l
-  -- Only fixes that keep making new work get here, which is a bug in a check.
-  | rounds <= 0 = pure l{problem = Just "Gave up: fixes keep producing more fixes"}
-  | otherwise = fixRounds lints (rounds - 1) =<< firstThatParses (attempts l.text l.ideas)
+fixRounds :: Lints -> Linted -> IO Linted
+fixRounds lints original = go (100 :: Int) original
   where
+    go rounds l
+      | isJust l.problem || not (any fixable l.ideas) = pure l
+      -- Only fixes that keep making new work get here, like rules of a config that undo each other.
+      | rounds <= 0 = pure original{problem = Just "Not fixed: fixes keep producing more fixes"}
+      | otherwise = go (rounds - 1) =<< firstThatParses l (attempts l.text l.ideas)
     -- If the fixes together break the file, try them on their own: one may be at fault.
-    firstThatParses = \case
+    firstThatParses l = \case
       [] -> pure l
       (chosen, txt) : rest ->
         parseText txt >>= \case
           Right parsed -> (\ideas -> l{text = txt, fixed = l.fixed + length chosen, ideas}) <$> lintTree lints parsed
           Left err
             | null rest -> pure l{problem = Just ("Fixing would make the file fail to parse: " <> err)}
-            | otherwise -> firstThatParses rest
+            | otherwise -> firstThatParses l rest
 
 -- | Runs the action for each item, as many at once as there are cores, and waits for them all.
 -- An exception in one is thrown again here.

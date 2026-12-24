@@ -1,0 +1,104 @@
+2:12-2:48 Use lib.mkIf (c && d) x "lib.mkIf (a || b) (lib.mkIf c.d { })" -> "lib.mkIf ((a || b) && c.d) { }" (fix)
+3:21-3:55 Use lib.mkIf (c && d) x "lib.mkIf a (lib.mkIf (x: x) (y z))" -> "lib.mkIf (a && (x: x)) (y z)" (fix)
+6:10-6:61 useForEach "map (item: \"${item.name}-${toString item}\") [ 1 2 ]" -> "lib.forEach [ 1 2 ] (item: \"${item.name}-${toString item}\")" (fix)
+8:12-8:38 useForEach "builtins.map (n: n + 1) xs" -> "lib.forEach xs (n: n + 1)" (fix)
+11:9-11:18 eta "g: a: h a" -> "g: h" (fix)
+14:13-14:29 useFinalPrev "self: super: { }" -> "final: prev: { }" (fix)
+16:14-16:33 useFinalPrev "self: super: self.x" -> none (no fix)
+18:11-18:30 capture "bind (1 + 1) (x: x)" -> "let result = 1 + 1; in (x: x) result" (fix)
+20:14-20:27 capture "bind result g" -> none (no fix)
+21:13-21:32 capture "bind /* lost */ v f" -> "let result = v; in f result" (no fix)
+23:12-23:30 useFormat "pkgs.stdenv.system" -> "pkgs.stdenv.hostPlatform.system" (fix)
+24:13-24:40 useFormat "inputs.a.pkgs.stdenv.system" -> "inputs.a.pkgs.stdenv.hostPlatform.system" (fix)
+25:12-25:22 useLib "stdenv.lib" -> "lib" (fix)
+26:15-26:27 useLib "stdenv . lib" -> "lib" (fix)
+26:32-26:42 useLib "stdenv.lib" -> "lib" (fix)
+28:16-28:39 computed "packages.${pkgs.system}" -> none (no fix)
+28:41-28:56 computed "packages.${\"a\"}" -> none (no fix)
+29:13-29:20 useNewName "oldName" -> "newName" (no fix)
+31:12-31:22 useToString "\"${x + y}\"" -> "toString (x + y)" (fix)
+34:12-34:18 useToString "\"${x}\"" -> "(toString x)" (fix)
+35:18-36:9 same "a # \"b\"\n    ++ a" -> none (no fix)
+37:13-37:23 same "a.b ++ a.b" -> none (no fix)
+37:26-37:40 same "a.b ++ (a . b)" -> none (no fix)
+38:12-38:42 orNull "if a.b == null then 1 else a.b" -> none (no fix)
+40:16-40:23 number "sleep 5" -> none (no fix)
+40:26-40:35 number "sleep 0.5" -> none (no fix)
+42:9-45:4 noVersion "mkDerivation {\n    src = ./.;\n    name = \"a\";\n  }" -> none (no fix)
+47:18-47:36 useEnabled "{ enable = true; }" -> "enabled" (fix)
+49:12-49:33 moduleArgs "{ pkgs, lib, ... }: 1" -> none (no fix)
+52:21-52:30 noChannels "<nixpkgs>" -> none (no fix)
+53:25-53:35 noHome "\"/home/me\"" -> none (no fix)
+54:12-54:23 Avoid lib.mkForce "lib.mkForce" -> none (no fix)
+54:25-54:36 Avoid lib.mkForce "lib.mkForce" -> none (no fix)
+55:22-55:29 Avoid lib.mkForce "mkForce" -> none (no fix)
+56:22-56:34 Avoid fetchTarball "fetchTarball" -> none (no fix)
+56:35-56:40 Avoid builtins.trace "trace" -> none (no fix)
+58:16-58:28 Avoid fetchTarball "fetchTarball" -> none (no fix)
+58:35-58:56 Avoid fetchTarball "builtins.fetchTarball" -> none (no fix)
+58:63-58:77 Avoid builtins.trace "builtins.trace" -> none (no fix)
+62:24-62:34 useToString "\"${lib.x}\"" -> "toString lib.x" (no fix)
+--- fixed
+{ lib, stdenv, pkgs, enabled, ... }: {
+  nested = lib.mkIf ((a || b) && c.d) { };
+  nestedInCall = f (lib.mkIf (a && (x: x)) (y z));
+
+  # Its names stay, in strings too.
+  each = lib.forEach [ 1 2 ] (item: "${item.name}-${toString item}");
+  partly = map (item: item);
+  global = lib.forEach xs (n: n + 1);
+
+  # f would lose the parameter it uses.
+  eta = g: h;
+  notEta = g: a: a.f a;
+
+  overlay = final: prev: { };
+  # Only reported, as self would be gone.
+  overlay2 = self: super: self.x;
+
+  bound = let result = 1 + 1; in (x: x) result;
+  # Its result would be another one.
+  captured = bind result g;
+  comment = bind /* lost */ v f;
+
+  system = pkgs.stdenv.hostPlatform.system;
+  system2 = inputs.a.pkgs.stdenv.hostPlatform.system.foo;
+  oldLib = lib.maintainers.me;
+  oldLib2 = f lib . x lib;
+
+  computed = [ packages.${pkgs.system} (packages.${"a"}) packages.a ];
+  renamed = oldName;
+
+  string = toString (x + y);
+  notOnly = "a${x}";
+  literal = [ "${"a"}" "${./a}" ];
+  call = f (toString x);
+  commented = [ (a # "b"
+    ++ a) ];
+  same = [ (a.b ++ a.b) (a.b ++ (a . b)) (a.b ++ b) ];
+  orNull = if a.b == null then 1 else a.b;
+  orNull2 = if a == null then a else a;
+  numbers = [ (sleep 5) (sleep 0.5) (sleep ./5) (sleep x) ];
+
+  drv = mkDerivation {
+    src = ./.;
+    name = "a";
+  };
+  drv2 = mkDerivation { pname = "a"; };
+  programs.git = enabled;
+  programs.hg = { enable = true; package = 1; };
+  module = { pkgs, lib, ... }: 1;
+  module2 = { pkgs, lib }: 1;
+
+  channels = import <nixpkgs> { };
+  home = [ ''/home/me'' "/home/me" "/home/you" ];
+  forced = lib.mkForce (lib.mkForce 1);
+  inherit (lib) mkIf mkForce;
+  inherit (builtins) fetchTarball trace;
+  inherit (other) mkForce2;
+  fetched = [ (fetchTarball "a") (builtins.fetchTarball "b") (builtins.trace 1 2) ];
+  fine = allowed;
+
+  # toString is another one here.
+  shadowed = toString: "${lib.x}";
+}

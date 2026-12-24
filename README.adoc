@@ -79,6 +79,53 @@ Later settings override earlier ones, so this only runs the checks you pick:
   They're relative to the directory of the `.nlint.yaml`, and to the current directory for the global config and `--hint`.
 * Any idea makes nlint exit with 1, however severe it is.
 
+=== Your own checks
+
+A setting with an `lhs` adds a check, like in hlint, for the conventions of a project:
+
+[source,yaml]
+----
+# Write this instead of that. A name of one letter stands for any code
+- warn: {lhs: "lib.mkIf c (lib.mkIf d x)", rhs: "lib.mkIf (c && d) x"}
+- warn: {name: useFinalPrev, lhs: "self: super: x", rhs: "final: prev: x"}
+
+# Only report it, and say why
+- error: {name: noChannels, lhs: <nixpkgs>, note: Use the flake's nixpkgs, within: hosts}
+
+# Only if a condition holds
+- warn: {name: useToString, lhs: '"${x}"', rhs: toString x, side: "!(isString x)"}
+
+# Functions to avoid, but for the files they're allowed within
+- functions:
+    - {name: lib.mkForce, within: hosts, message: Set a priority with mkOverride}
+    - {name: [builtins.trace, lib.traceVal]}
+----
+
+Put code in quotes when YAML would read it as something else, as with `: `, `{`, `[`, `#` or `null`.
+
+[cols="1,3"]
+|===
+|Field |What
+
+|`lhs` |The code to look for
+|`rhs` |What to write instead, which `--fix` does if it's safe. Without it the code is only reported
+|`side` |A condition on the one-letter names, with `&&`, `\|\|`, `!`, `x == y` for the same code, and `isAtom`, `isAttrs`, `isBool`, `isFunction`, `isList`, `isNumber`, `isPath`, `isString` and `isVar`, which go by how the code is written
+|`name` |What to call the check, for `ignore` and the like. By default it's made from the code, like `Use lib.mkIf c x` or `Avoid lib.mkForce`
+|`note` |Why, instead of the default message
+|`within` |The files and directories it's for
+|===
+
+* A name of one letter stands for any code, and for the same code each time. So functions called `f` can't be looked for by name.
+  As the parameter of a function, like in `map (x: b) l`, it stands for any name.
+* `_` stands for any code that doesn't matter. `_ = _;` in a set or `let` stands for any other bindings:
+  `{ enable = true; }` is only that set, and `{ enable = true; _ = _; }` any with it.
+* Attribute names are only themselves, also of one letter.
+* Whitespace, parentheses, comments and the order of bindings don't matter, but how a string is quoted and the order of a function's parameters do. `map` and `builtins.map` are the same, as for the other builtins that are in the global scope.
+  Otherwise names are taken as written: `lib.mkForce` doesn't find the `mkForce` of a `with lib;`, but does find `inherit (lib) mkForce;`.
+* It's not fixed if that would lose a comment, if the `rhs` uses a name that isn't sure to be in scope there, like a `lib` that only a `with` could give, or if a name in the code would mean something else.
+* Later settings are about it too, so put `- ignore: {}` before your own checks.
+* A function without a `within` isn't allowed anywhere. Its check is called `Avoid` and the name, and is a warning.
+
 == Checks
 
 All of nix-linter's and statix's checks that are on by default, the ones of hlint that make sense for Nix, and some more.
@@ -149,8 +196,8 @@ They know nixpkgs' names, like `lib.optional` and `mkOption`, so elsewhere they 
 |Hint |What |Fix
 
 |`moduleFunction` |A module that takes nothing, `_: { ... }` or `{ ... }: { ... }`, is `{ ... }`: the file, and items of `imports` |yes
-|`optionalIf` |`if c then [ x ] else [ ]` is `lib.optional c x`, and likewise `optionals`, `optionalAttrs`, `optionalString` |if `lib` is bound, and not where the function is defined
-|`mkIfConfig` |`config = if c then { ... } else { };` is `config = lib.mkIf c { ... };`, which avoids infinite recursion |if `lib` is bound and the `else` is `{ }`
+|`optionalIf` |`if c then [ x ] else [ ]` is `lib.optional c x`, and likewise `optionals`, `optionalAttrs`, `optionalString` |if `lib` is in scope, and not where the function is defined
+|`mkIfConfig` |`config = if c then { ... } else { };` is `config = lib.mkIf c { ... };`, which avoids infinite recursion |if `lib` is in scope and the `else` is `{ }`
 |`nativeBuildInputs` |Build tools, like `pkg-config` or `cmake`, in `buildInputs` |no
 |`finalAttrs` |`stdenv.mkDerivation rec { ... }`, where nixpkgs prefers `finalAttrs: { ... }` |no
 |`sriHash` |`sha256 = "sha256-...";` is `hash = "sha256-...";` |yes
@@ -158,10 +205,10 @@ They know nixpkgs' names, like `lib.optional` and `mkOption`, so elsewhere they 
 |`mkEnableOptionText` |`mkEnableOption "Enable foo"` reads "Whether to enable Enable foo", it's `mkEnableOption "foo"` |yes
 |`deprecatedLib` |`lib.mdDoc x` is `x`, `literalExample` is `literalExpression`, `stdenv.lib` is `lib`, `types.string` is `types.str` |yes, but not `types.string`, which merges differently
 |`optionWithoutType` |`mkOption { ... }` without a `type` or `description` |no
-|`fuseLibMap` |`lib.concatStrings (map f xs)` is `lib.concatMapStrings f xs`, and likewise `concatMapStringsSep`, and `mapAttrsToList` for `attrValues` of `mapAttrs` |if `lib` is bound
-|`manualLast` |`lib.head (lib.reverseList xs)` is `lib.last xs` |if `lib` is bound
-|`manualReplicate` |`lib.genList (_: x) n` is `lib.replicate n x` |if `lib` is bound
-|`manualMax` |`if a > b then a else b` is `lib.max a b`, and likewise `lib.min` |if `lib` is bound
+|`fuseLibMap` |`lib.concatStrings (map f xs)` is `lib.concatMapStrings f xs`, and likewise `concatMapStringsSep`, and `mapAttrsToList` for `attrValues` of `mapAttrs` |if `lib` is in scope
+|`manualLast` |`lib.head (lib.reverseList xs)` is `lib.last xs` |if `lib` is in scope
+|`manualReplicate` |`lib.genList (_: x) n` is `lib.replicate n x` |if `lib` is in scope
+|`manualMax` |`if a > b then a else b` is `lib.max a b`, and likewise `lib.min` |if `lib` is in scope
 |===
 
 With `--nixvim` or the `nixvim` group, for nixvim configurations only.
@@ -196,7 +243,9 @@ plugins.lint.customLinters.nlint = {
 `--fix` works in rounds: it applies every fix that doesn't overlap another, then lints again.
 So fixes can make more fixes, like removing the last `inherit` of a `let` making it an empty `let`,
 and overlapping fixes are done against the new text.
-A round whose result doesn't parse is not applied.
+Fixes that use a name like `lib` go first, so that what binds it isn't removed as unused in the same round.
+A round whose result doesn't parse is not applied,
+and a file is left as it was if the fixes never end, like those of your own checks that undo each other.
 
 == Writing checks
 
@@ -229,10 +278,12 @@ A failed match or `guard` just means no idea, also inside `forEach`, where it sk
 |`unwrap outer inner why` |Write the outer node as the inner one, keeping comments
 |`suggest target why changes` |Any fix: `becomes`, `remove`, `insertBefore`, `insertAfter`, `removeKeepingComments`, `removeParens`
 |`report target why` |Report without a suggestion
+|`usingNames node names` |Only report what's inside unless the names are in scope, for fixes that write them in place of the node
 |`fixOnlyIf cond`, `withoutFix` |Only report what's inside, for fixes that could change the meaning
 |`tokenAt`, `tokenAfter`, `upTo`, `through` |Places that aren't nodes, like the `rec` of a set
 |`formal`, `argsPattern`, `parameters` |The parts of `args@{ a, ... }:`
 |`isBound name`, `isDefined name` |Whether a let, rec set or argument binds the name anywhere in the file, or a binding of any set does
+|`inScope e name` |Whether the name is sure to be there for code in place of the node
 |`isRoot e` |Whether the node is the file's expression
 |`atomCode e`, `builtin e`, `code text` |The code of a node, in parentheses unless it needs none; the `name` of `builtins.name`; text as Markdown code
 |`operand precedence e`, `sameCode a b` |The code of a node as an operand, in parentheses if it binds looser; whether two nodes are written the same

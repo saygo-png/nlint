@@ -14,11 +14,13 @@ module Check (
   suggest,
   replace,
   rewrite,
+  placedIn,
   delete,
   unwrap,
   report,
   fixOnlyIf,
   withoutFix,
+  usingNames,
 
   -- * Changes
   Change,
@@ -43,15 +45,19 @@ module Check (
   -- * The file
   isBound,
   isDefined,
+  inScope,
   isRoot,
   hasParens,
   sourceOf,
+  askSource,
+  codeRuns,
 
   -- * Helpers
   atomCode,
   operand,
   sameCode,
   builtin,
+  alwaysInScope,
   code,
 
   -- * Running
@@ -65,6 +71,7 @@ module Check (
 import Control.Monad (ap, liftM)
 import Data.Array (Array, listArray, (!))
 import Data.Char (isSpace)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Fix (applyEdits)
 import GHC.Exts (oneShot)
@@ -131,6 +138,8 @@ data Env = Env
   { context :: Context
   , fixing :: Bool
   -- ^ Whether its ideas get their fixes, see 'fixOnlyIf'.
+  , usesNames :: Bool
+  -- ^ Whether the fixes use names from around the node, see 'usingNames'.
   , limit :: Precedence
   -- ^ The loosest the node can bind without needing parentheses, see 'overPlaced'.
   }
@@ -143,8 +152,8 @@ data Context = Context
   , defined :: ~[Text]
   -- ^ Every name a binding anywhere in the file defines, in sets too.
   -- Few checks get as far as asking for either, so making a set of them takes longer than searching them.
-  , root :: Range
-  -- ^ Where the file's expression is.
+  , root :: Expr
+  -- ^ The file's expression.
   }
 
 -- | What checks know about the file, from its source and syntax tree.
@@ -154,7 +163,7 @@ context source ast =
     { source
     , bound = boundNames ast
     , defined = overNodes (\found e -> foldl' (flip (:)) found (listBindingNames (bindingsOf e))) [] ast
-    , root = ast.range
+    , root = ast
     }
 
 -- | The checks to run on each kind of node, with how severe their ideas are.
@@ -169,7 +178,7 @@ byKind checks = listArray (minBound, maxBound) [[c | c@(check, _) <- checks, kin
 runChecks :: Context -> ChecksByKind -> [Idea] -> Precedence -> Expr -> [Idea]
 runChecks ctx checks found limit e = go found (checks ! nodeKind e)
   where
-    env = Env{context = ctx, fixing = True, limit}
+    env = Env{context = ctx, fixing = True, usesNames = False, limit}
     go !before = \case
       [] -> before
       (c, severity) : rest ->
@@ -227,6 +236,13 @@ rewrite e kept binds new why = do
       commented = any (\t -> "#" `T.isInfixOf` t || "/*" `T.isInfixOf` t) between
   fixOnlyIf (not commented) $ replace e (if binds <= limit || hasParens e then new else "(" <> new <> ")") why
 
+-- | Runs the action as if the node being visited were in a place that takes this precedence,
+-- for a 'rewrite' of only a part of it.
+--
+-- > placedIn 0 $ rewrite part ...  -- part is the a.b of a.b.c
+placedIn :: Precedence -> Lint a -> Lint a
+placedIn limit (Lint m) = Lint $ \env -> m env{limit}
+
 -- | Suggests removing the target.
 --
 -- > delete binding why  -- the binding of x
@@ -263,6 +279,18 @@ report target why = attempt $ do
 fixOnlyIf :: Bool -> Lint a -> Lint a
 fixOnlyIf ok (Lint m) = Lint $ \env -> m env{fixing = env.fixing && ok}
 
+-- | For fixes that write the names in place of the node. Only reports the ideas inside, unless the names are 'inScope'.
+--
+-- > usingNames e ["lib"] $ replace e "lib.optional c x" why
+--
+-- > { lib }: if c then [ x ] else [ ]   -->   { lib }: lib.optional c x
+usingNames :: Expr -> [Text] -> Lint a -> Lint a
+usingNames _ [] m = m
+usingNames e names m = do
+  there <- allM (inScope e) names
+  let Lint f = fixOnlyIf there m
+  Lint $ \env -> f env{usesNames = True}
+
 -- | Only reports the ideas inside.
 --
 -- > withoutFix $ unwrap e f why  -- x: f x is only reported
@@ -288,6 +316,7 @@ emit target why edits = do
           , to = applyEdits (slice src r.begin r.end) . map local' <$> edits
           , why
           , edits = if env.fixing then filter (not . noop) (fold edits) else []
+          , addsNames = env.usesNames
           }
   Lint $ \_ ideas -> (# Just (), idea : ideas #)
   where
@@ -509,11 +538,37 @@ isBound name = asking (elem name . (.context.bound))
 isDefined :: Text -> Lint Bool
 isDefined name = asking (elem name . (.context.defined))
 
+-- | Whether the name is sure to be there for code in place of the node: something around it binds it,
+-- or the node takes it from there already. What a @with@ gives can't be known, so that doesn't count,
+-- nor does being in the definition of the name itself.
+--
+-- > inScope e "lib"  -- True for the f x of { lib }: f x, but not of { f = { lib }: 1; b = f x; }
+inScope :: Expr -> Text -> Lint Bool
+inScope e name = asking $ \env -> fromMaybe False (bindingAround env.context.root e.range name) || (e `uses` name && not (any isWith (universe e)))
+  where
+    -- In the node, the name could come from one.
+    isWith = \case
+      With _ _ -> True
+      _ -> False
+
+-- | Whether the name is bound around the place, by the node or one inside it. It's nothing if it isn't,
+-- and false if the innermost binding of it is what the place is in.
+bindingAround :: Expr -> Range -> Text -> Maybe Bool
+bindingAround root place name = go Nothing root
+  where
+    go found e = case find holdsPlace (children e) of
+      Nothing -> found
+      Just inner -> go (if name `elem` namesBoundBy e then Just (not (any holdsPlace (definitions e))) else found) inner
+    holdsPlace e = e.extent.begin <= place.begin && place.end <= e.extent.end
+    definitions e = case e.node of
+      NAbs (ParamSet ps) _ -> [value | f <- ps.formals, f.name == name, Just value <- [f.defaultValue]]
+      _ -> [value | NamedVar (Names (n : _)) value _ <- bindingsOf e, n == name]
+
 -- | Whether the node is the file's expression.
 --
 -- > isRoot e  -- True for the { ... } of _: { ... }, if that's the whole file
 isRoot :: Expr -> Lint Bool
-isRoot e = asking ((== e.range) . (.context.root))
+isRoot e = asking ((== e.range) . (.context.root.range))
 
 -- | Whether the node is written in parentheses.
 --
@@ -566,6 +621,15 @@ builtin e = do
   rebound <- isBound "builtins"
   guard (not rebound)
   pure name
+
+-- | The builtins Nix also puts in the global scope, as listed in
+-- <https://github.com/NixOS/nix/blob/eea6d75783e10e6057a097af29741c9a47cbb7e0/doc/manual/source/language/builtins-prefix.md>.
+alwaysInScope :: Set Text
+alwaysInScope =
+  Set.fromList
+    . words
+    $ "derivation derivationStrict abort baseNameOf break dirOf false fetchGit fetchMercurial fetchTarball \
+      \fetchTree fromTOML import isNull map null placeholder removeAttrs scopedImport throw toString true"
 
 -- | The text as Markdown code.
 --

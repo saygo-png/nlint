@@ -45,6 +45,8 @@ data Idea = Idea
   -- ^ Why it's an idea, for people to read.
   , edits :: [Edit]
   -- ^ What --fix does, applied together. Empty when the idea can't be fixed safely.
+  , addsNames :: Bool
+  -- ^ Whether the fix uses names that the code around it has to keep binding.
   }
   deriving stock (Show, Generic)
   deriving anyclass (NFData)
