@@ -12,7 +12,7 @@ nixvimChecks = [useRaw]
 
 -- | Nixvim drops nulls and empty tables from @settings@ when it generates Lua.
 useRaw :: Check
-useRaw = Check "useRaw" $ \case
+useRaw = Check "useRaw" [SetNode] $ \case
   Set bindings -> forEach [b | Bind ["settings"] value <- bindings, Set nested <- universe value, b <- nested] $ \b -> do
     Bind [key] (filtered -> Just (attr, new)) <- pure b
     replace b (key <> "." <> attr <> " = " <> new <> ";") "This gets filtered during Lua generation"

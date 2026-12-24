@@ -13,6 +13,7 @@ module Lint (
 
   -- * What to look for
   Lints (..),
+  mkLints,
   hintsOf,
   checksFor,
   allChecks,
@@ -22,22 +23,23 @@ module Lint (
   groupName,
 ) where
 
-import Check (Check (..), context, runChecks)
+import Check (Check (..), ChecksByKind, byKind, context, runChecks)
 import Checks
 import Checks.Nixpkgs (nixpkgsChecks)
 import Checks.Nixvim (nixvimChecks)
-import Control.Concurrent (forkIO, getNumCapabilities)
+import Control.Concurrent (forkOn, getNumCapabilities)
 import Control.Exception (throwIO, try)
-import Control.Parallel.Strategies (parList, rdeepseq, withStrategy)
-import Data.Aeson.Micro (encode, object, (.=))
+import Data.ByteString.Builder (Builder, intDec)
+import Data.ByteString.Builder.Prim qualified as P
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.Text qualified as T
+import Data.Text.Encoding (encodeUtf8BuilderEscaped)
 import Fix
 import Idea
 import Parse (parse)
 import Relude hiding (group)
 import Source (Range (..), Source, mkSource, position, skipTrivia, slice)
-import Syntax (Expr, placed)
+import Syntax (Expr (..), Precedence, loosest, overPlaced)
 
 -- | Checks for some kinds of files only, which elsewhere could be wrong.
 data Group
@@ -69,13 +71,20 @@ checkNames = nixError : [check.name | (_, checks) <- allChecks, check <- checks]
 data Lints = Lints
   { checks :: [(Check, Severity)]
   -- ^ The checks to run, with how severe their ideas are.
+  , kinds :: ChecksByKind
+  -- ^ The same checks, by the kinds of node they look at.
   , nixErrors :: Severity
   -- ^ How severe a 'nixError' is.
   }
 
+-- | Looks for what the checks find, and what Nix rejects, as severe as given.
+-- Sorts the checks, so it's best made once for many files.
+mkLints :: [(Check, Severity)] -> Severity -> Lints
+mkLints checks nixErrors = Lints{checks, kinds = byKind checks, nixErrors}
+
 -- | The ideas of the checks as hints, and what Nix rejects as errors.
 hintsOf :: [Check] -> Lints
-hintsOf checks = Lints{checks = map (,Hint) checks, nixErrors = Error}
+hintsOf checks = mkLints (map (,Hint) checks) Error
 
 -- | The hint of what Nix rejects a file for, which no check finds.
 nixError :: Text
@@ -89,23 +98,23 @@ data Parsed = Parsed
   -- ^ What Nix would reject the file for, though it parses, like a duplicate attribute.
   }
 
--- | The ideas of the checks about a parsed file, worked out in parallel over its nodes,
+-- | The ideas of the checks about a parsed file, worked out in parallel over its parts,
 -- and its problems, as 'nixError' ideas.
-lintTree :: Lints -> Parsed -> [Idea]
-lintTree lints p =
-  sortOn (\i -> (i.begin, i.end))
+lintTree :: Lints -> Parsed -> IO [Idea]
+lintTree lints p = do
+  found <- concurrently (evaluateNF . reverse . foldl' lintPart []) (parts p.ast)
+  pure
+    . sortOn (\i -> (i.begin, i.end))
     -- A check can find the same thing from more than one node.
     . nubOrdOn (\i -> (i.hint, i.begin, i.end, i.to))
-    . ([problem r | lints.nixErrors /= Ignore, r <- p.problems] <>)
-    . concat
-    . withStrategy (parList rdeepseq)
-    . map (concatMap (runChecks (context p.source p.ast) lints.checks))
-    $ chunks (placed p.ast)
+    $ [problem r | lints.nixErrors /= Ignore, r <- p.problems]
+    <> concat found
   where
-    -- Enough nodes to be worth handing to another core.
-    chunks nodes = case splitAt 512 nodes of
-      (chunk, []) -> [chunk]
-      (chunk, rest) -> chunk : chunks rest
+    lintNode = runChecks (context p.source p.ast) lints.kinds
+    lintPart found = \case
+      Alone limit e -> lintNode found limit e
+      Whole limit e -> lintAll found limit e
+    lintAll found limit e = overPlaced lintAll (lintNode found limit e) e
     -- nixon's ranges start with the whitespace before them.
     problem (r, why) =
       let begin = skipTrivia p.source r.begin
@@ -119,6 +128,28 @@ lintTree lints p =
             , why
             , edits = []
             }
+
+-- | A part of a file to look for ideas in, with the precedence of its place: a node, or a node and all in it.
+data Part = Alone Precedence Expr | Whole Precedence Expr
+
+-- | Every node of the expression, in order, in lists of parts that are each worth handing to another core.
+parts :: Expr -> [[Part]]
+parts root = let Gathered done _ gathered = gather (Gathered [] 0 []) loosest root in reverse (map reverse (gathered : done))
+  where
+    gather found limit e
+      | size <= enough = add size (Whole limit e) found
+      -- Some checks look at all in the node, so this takes a while too.
+      | otherwise = overPlaced gather (add enough (Alone limit e) found) e
+      where
+        -- In bytes of code, which goes with the number of nodes.
+        size = e.extent.end - e.extent.begin
+    add size part (Gathered done n gathered)
+      | n + size > enough = Gathered (gathered : done) size [part]
+      | otherwise = Gathered done (n + size) (part : gathered)
+    enough = 8192 :: Int
+
+-- | The lists of parts that are done, and the size of the next with what's in it so far, all the last one first.
+data Gathered = Gathered [[Part]] Int [Part]
 
 -- | Parses the text, or says why it doesn't, a line per error.
 parseText :: Text -> IO (Either Text Parsed)
@@ -152,7 +183,8 @@ lintFile fixing lints path text =
   parseText text >>= \case
     Left err -> pure (Left (T.intercalate "\n" (map ((toText path <> ":") <>) (lines err))))
     Right parsed -> do
-      let linted = Linted text (lintTree lints parsed) 0 Nothing
+      ideas <- lintTree lints parsed
+      let linted = Linted text ideas 0 Nothing
       evaluateNF . Right =<< if fixing then fixRounds lints 100 linted else pure linted
 
 -- | Lints the files, see 'lintFile'.
@@ -174,7 +206,7 @@ fixRounds lints rounds l
       [] -> pure l
       (chosen, txt) : rest ->
         parseText txt >>= \case
-          Right parsed -> pure l{text = txt, fixed = l.fixed + length chosen, ideas = lintTree lints parsed}
+          Right parsed -> (\ideas -> l{text = txt, fixed = l.fixed + length chosen, ideas}) <$> lintTree lints parsed
           Left err
             | null rest -> pure l{problem = Just ("Fixing would make the file fail to parse: " <> err)}
             | otherwise -> firstThatParses rest
@@ -182,31 +214,61 @@ fixRounds lints rounds l
 -- | Runs the action for each item, as many at once as there are cores, and waits for them all.
 -- An exception in one is thrown again here.
 concurrently :: (a -> IO b) -> [a] -> IO [b]
-concurrently f items = do
-  jobs <- forM items $ \x -> (x,) <$> newEmptyMVar
-  queue <- newIORef jobs
-  let worker =
-        atomicModifyIORef' queue (\case [] -> ([], Nothing); job : rest -> (rest, Just job)) >>= \case
-          Nothing -> pass
-          Just (x, result) -> (putMVar result =<< try @SomeException (f x)) >> worker
-  workers <- getNumCapabilities
-  replicateM_ workers (forkIO worker)
-  forM jobs $ \(_, result) -> either throwIO pure =<< takeMVar result
+concurrently f = \case
+  -- As it is for the parts of most files.
+  [x] -> one <$> f x
+  items -> do
+    jobs <- forM items $ \x -> (x,) <$> newEmptyMVar
+    queue <- newIORef jobs
+    let worker =
+          atomicModifyIORef' queue (\case [] -> ([], Nothing); job : rest -> (rest, Just job)) >>= \case
+            Nothing -> pass
+            Just (x, result) -> (putMVar result =<< try @SomeException (f x)) >> worker
+    cores <- getNumCapabilities
+    -- One on each core: left to GHC, two can end up on the same core while another has nothing to do.
+    for_ [1 .. cores] (`forkOn` worker)
+    forM jobs $ \(_, result) -> either throwIO pure =<< takeMVar result
 
--- | An idea in a file as JSON, on one line.
-ideaJSON :: FilePath -> Idea -> LByteString
+-- | An idea in a file as JSON, on one line. Written out, as making a JSON value of each
+-- idea first takes longer than finding it.
+ideaJSON :: FilePath -> Idea -> Builder
 ideaJSON file i =
-  encode
-    $ object
-      [ "file" .= toText file
-      , "severity" .= (show i.severity :: Text)
-      , "hint" .= i.hint
-      , "startLine" .= i.begin.line
-      , "startColumn" .= i.begin.column
-      , "endLine" .= i.end.line
-      , "endColumn" .= i.end.column
-      , "from" .= i.from
-      , "to" .= i.to
-      , "why" .= i.why
-      , "fixable" .= fixable i
-      ]
+  "{"
+    <> mconcat
+      ( intersperse
+          ","
+          [ "\"endColumn\":" <> intDec i.end.column
+          , "\"endLine\":" <> intDec i.end.line
+          , "\"file\":" <> jsonString (toText file)
+          , "\"fixable\":" <> if fixable i then "true" else "false"
+          , "\"from\":" <> jsonString i.from
+          , "\"hint\":" <> jsonString i.hint
+          , "\"severity\":" <> jsonString (show i.severity)
+          , "\"startColumn\":" <> intDec i.begin.column
+          , "\"startLine\":" <> intDec i.begin.line
+          , "\"to\":" <> maybe "null" jsonString i.to
+          , "\"why\":" <> jsonString i.why
+          ]
+      )
+    <> "}"
+
+-- | The text as a JSON string.
+jsonString :: Text -> Builder
+jsonString text = "\"" <> encodeUtf8BuilderEscaped escaped text <> "\""
+  where
+    -- Bytes of longer characters are all past these.
+    escaped :: P.BoundedPrim Word8
+    escaped =
+      P.condB (> 0x5c) (P.liftFixedToBounded P.word8)
+        . P.condB (== 0x5c) (two '\\')
+        . P.condB (== 0x22) (two '"')
+        . P.condB (>= 0x20) (P.liftFixedToBounded P.word8)
+        . P.condB (== 0x0a) (two 'n')
+        . P.condB (== 0x09) (two 't')
+        . P.condB (== 0x0d) (two 'r')
+        . P.condB (== 0x08) (two 'b')
+        . P.condB (== 0x0c) (two 'f')
+        $ P.liftFixedToBounded (const ('\\', ('u', ('0', '0'))) P.>$< P.char7 P.>*< P.char7 P.>*< P.char7 P.>*< P.char7)
+        `before` P.liftFixedToBounded P.word8HexFixed
+    two c = P.liftFixedToBounded (const ('\\', c) P.>$< P.char7 P.>*< P.char7)
+    before a b = (\x -> (x, x)) P.>$< a P.>*< b

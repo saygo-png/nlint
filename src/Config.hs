@@ -59,16 +59,14 @@ data Rule = Rule
 -- without its group, but one for every check doesn't, as groups would be wrong for some files.
 lintsFor :: Config -> [Group] -> FilePath -> Lints
 lintsFor config alsoOn path =
-  Lints
-    { checks =
-        [ (check, severity)
-        | (group, checks) <- allChecks
-        , check <- checks
-        , Just severity <- [classify check.name (if maybe True isOn group then Just Hint else Nothing)]
-        , severity /= Ignore
-        ]
-    , nixErrors = fromMaybe Error (classify nixError (Just Error))
-    }
+  mkLints
+    [ (check, severity)
+    | (group, checks) <- allChecks
+    , check <- checks
+    , Just severity <- [classify check.name (if maybe True isOn group then Just Hint else Nothing)]
+    , severity /= Ignore
+    ]
+    (fromMaybe Error (classify nixError (Just Error)))
   where
     isOn group = group `elem` alsoOn || Map.lookup group groups == Just True
     groups = Map.fromList config.groups

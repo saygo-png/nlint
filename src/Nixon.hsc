@@ -4,21 +4,20 @@
 -- It gives a lossless syntax tree: every token, whitespace and comments included.
 -- The layout of its structs and its constants come from nixon.h, through hsc2hs.
 module Nixon (
-  Tree (..),
+  Tree,
   Kind,
   parse,
-  children,
+  kindOf,
   firstChildOf,
   nextSiblingOf,
   startOf,
   endOf,
-  isTrivia,
 ) where
 
 import Control.Exception (finally)
-import Data.Array.Base (unsafeFreeze, unsafeWrite)
+import Data.Array.Base (unsafeAt, unsafeFreeze, unsafeRead, unsafeWrite)
 import Data.Array.IO (IOUArray, newArray_)
-import Data.Array.Unboxed (UArray, (!))
+import Data.Array.Unboxed (UArray)
 import Data.Text.Foreign qualified as T
 import Foreign (Ptr, alloca, allocaBytes, castPtr, peek, peekByteOff)
 import Foreign.C (CSize (..))
@@ -26,8 +25,9 @@ import Relude
 
 #include "nixon.h"
 
--- | A syntax tree, as arrays indexed by element: every node and token.
--- The root is element 0. Offsets are UTF-8 bytes.
+-- | A syntax tree, as arrays indexed by element: every node and token, but for whitespace and comments.
+-- Those have an index too, but no element leads to them, and a node starts at its first token,
+-- while nixon's starts with the whitespace before that. The root is element 0. Offsets are UTF-8 bytes.
 data Tree = Tree
   { kinds :: UArray Int Kind
   , starts :: UArray Int Int32
@@ -109,41 +109,51 @@ tree doc = do
   ends <- newArray_ (0, n - 1) :: IO (IOUArray Int Int32)
   firstChild <- newArray_ (0, n - 1) :: IO (IOUArray Int Int32)
   nextSibling <- newArray_ (0, n - 1) :: IO (IOUArray Int Int32)
-  allocaBytes #{size NixonElement} $ \el -> for_ [0 .. n - 1] $ \i -> do
-    _ <- element doc (fromIntegral i) el
-    unsafeWrite kinds i =<< #{peek NixonElement, kind} el
-    unsafeWrite starts i . fromIntegral =<< (#{peek NixonElement, start} el :: IO Word32)
-    unsafeWrite ends i . fromIntegral =<< (#{peek NixonElement, end} el :: IO Word32)
-    unsafeWrite firstChild i . link =<< #{peek NixonElement, first_child} el
-    unsafeWrite nextSibling i . link =<< #{peek NixonElement, next_sibling} el
+  let -- The element nixon links to, or if it's whitespace or a comment, the next that isn't.
+      solid :: Word32 -> IO Int32
+      solid i
+        | i == #{const NIXON_ELEMENT_NONE} = pure (-1)
+        | otherwise = do
+            kind <- unsafeRead kinds (fromIntegral i)
+            if isTrivia kind then unsafeRead nextSibling (fromIntegral i) else pure (fromIntegral i)
+      -- From the last element to the first, as nixon only links to later ones.
+      copy el i = when (i >= 0) $ do
+        _ <- element doc (fromIntegral i) el
+        child <- solid =<< #{peek NixonElement, first_child} el
+        start <- if child < 0 then fromIntegral <$> (#{peek NixonElement, start} el :: IO Word32) else unsafeRead starts (fromIntegral child)
+        unsafeWrite kinds i =<< #{peek NixonElement, kind} el
+        unsafeWrite starts i start
+        unsafeWrite ends i . fromIntegral =<< (#{peek NixonElement, end} el :: IO Word32)
+        unsafeWrite firstChild i child
+        unsafeWrite nextSibling i =<< solid =<< #{peek NixonElement, next_sibling} el
+        copy el (i - 1)
+  allocaBytes #{size NixonElement} $ \el -> copy el (n - 1)
   -- Nothing writes to them from here on.
   Tree <$> unsafeFreeze kinds <*> unsafeFreeze starts <*> unsafeFreeze ends <*> unsafeFreeze firstChild <*> unsafeFreeze nextSibling
-  where
-    link :: Word32 -> Int32
-    link i = if i == #{const NIXON_ELEMENT_NONE} then -1 else fromIntegral i
-
--- | The elements right inside the element, tokens included.
-children :: Tree -> Int -> [Int]
-children t i = go (firstChildOf t i)
-  where
-    go c = if c < 0 then [] else c : go (nextSiblingOf t c)
-
--- | The first element right inside the element, -1 for none.
-firstChildOf :: Tree -> Int -> Int
-firstChildOf t i = fromIntegral (t.firstChild ! i)
-
--- | The element after the element in the same one, -1 for none.
-nextSiblingOf :: Tree -> Int -> Int
-nextSiblingOf t i = fromIntegral (t.nextSibling ! i)
-
--- | The offset the element starts at.
-startOf :: Tree -> Int -> Int
-startOf t i = fromIntegral (t.starts ! i)
-
--- | The offset the element ends at.
-endOf :: Tree -> Int -> Int
-endOf t i = fromIntegral (t.ends ! i)
 
 -- | Whitespace and comments.
 isTrivia :: Kind -> Bool
 isTrivia k = k >= #{const NIXON_SYNTAX_WHITESPACE} && k <= #{const NIXON_SYNTAX_DOC_COMMENT}
+
+-- Checking the bounds of the arrays on each look takes a while. The elements asked for come from
+-- the tree itself, so they're always in it.
+
+-- | What the element is.
+kindOf :: Tree -> Int -> Kind
+kindOf t = unsafeAt t.kinds
+
+-- | The first element right inside the element, -1 for none.
+firstChildOf :: Tree -> Int -> Int
+firstChildOf t i = fromIntegral (unsafeAt t.firstChild i)
+
+-- | The element after the element in the same one, -1 for none.
+nextSiblingOf :: Tree -> Int -> Int
+nextSiblingOf t i = fromIntegral (unsafeAt t.nextSibling i)
+
+-- | The offset the element starts at.
+startOf :: Tree -> Int -> Int
+startOf t i = fromIntegral (unsafeAt t.starts i)
+
+-- | The offset the element ends at.
+endOf :: Tree -> Int -> Int
+endOf t i = fromIntegral (unsafeAt t.ends i)

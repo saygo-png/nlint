@@ -2,7 +2,7 @@
 {-# LANGUAGE RoleAnnotations #-}
 {-# LANGUAGE UnboxedTuples #-}
 
--- | What checks are written with. A check looks at one node of a file at a time
+-- | What checks are written with. A check looks at one node of a file at a time, of the kinds it names,
 -- and suggests changes to it. A failed match or 'guard' just means no idea.
 module Check (
   -- * Checks
@@ -57,12 +57,14 @@ module Check (
   -- * Running
   Context,
   context,
+  ChecksByKind,
+  byKind,
   runChecks,
 ) where
 
 import Control.Monad (ap, liftM)
+import Data.Array (Array, listArray, (!))
 import Data.Char (isSpace)
-import Data.Set qualified as Set
 import Data.Text qualified as T
 import Fix (applyEdits)
 import GHC.Exts (oneShot)
@@ -75,8 +77,10 @@ import Syntax
 data Check = Check
   { name :: Text
   -- ^ What its ideas give as their hint, e.g. @\"negatedBool\"@.
+  , nodes :: [NodeKind]
+  -- ^ The kinds of node it looks at. It never sees the others, so none may be missing.
   , visit :: Expr -> Lint ()
-  -- ^ Runs on every node of the file.
+  -- ^ Runs on every node of those kinds in the file.
   }
 
 type role Lint nominal
@@ -128,16 +132,17 @@ data Env = Env
   , fixing :: Bool
   -- ^ Whether its ideas get their fixes, see 'fixOnlyIf'.
   , limit :: Precedence
-  -- ^ The loosest the node can bind without needing parentheses, see 'placed'.
+  -- ^ The loosest the node can bind without needing parentheses, see 'overPlaced'.
   }
 
 -- | What checks know about the whole file.
 data Context = Context
   { source :: Source
-  , bound :: Set Text
+  , bound :: ~[Text]
   -- ^ Every name bound anywhere in the file, see 'boundNames'.
-  , defined :: Set Text
+  , defined :: ~[Text]
   -- ^ Every name a binding anywhere in the file defines, in sets too.
+  -- Few checks get as far as asking for either, so making a set of them takes longer than searching them.
   , root :: Range
   -- ^ Where the file's expression is.
   }
@@ -148,19 +153,30 @@ context source ast =
   Context
     { source
     , bound = boundNames ast
-    , defined = foldMap (bindingNames . bindingsOf) (universe ast)
+    , defined = overNodes (\found e -> foldl' (flip (:)) found (listBindingNames (bindingsOf e))) [] ast
     , root = ast.range
     }
 
--- | The ideas of the checks about one node, from 'placed', as severe as given with each check.
-runChecks :: Context -> [(Check, Severity)] -> (Precedence, Expr) -> [Idea]
-runChecks ctx checks (limit, e) = foldr run [] checks
+-- | The checks to run on each kind of node, with how severe their ideas are.
+type ChecksByKind = Array NodeKind [(Check, Severity)]
+
+-- | Sorts the checks by the kinds of node they look at.
+byKind :: [(Check, Severity)] -> ChecksByKind
+byKind checks = listArray (minBound, maxBound) [[c | c@(check, _) <- checks, kind `elem` check.nodes] | kind <- [minBound ..]]
+
+-- | Puts the ideas of the checks about one node before the ones found so far, the last one first.
+-- The precedence is the one 'overPlaced' gives with the node, and the ideas are as severe as given with each check.
+runChecks :: Context -> ChecksByKind -> [Idea] -> Precedence -> Expr -> [Idea]
+runChecks ctx checks found limit e = go found (checks ! nodeKind e)
   where
     env = Env{context = ctx, fixing = True, limit}
-    run (c, severity) rest =
-      let Lint m = c.visit e
-       in case m env [] of
-            (# _, ideas #) -> foldl' (\later i -> i{hint = c.name, severity} : later) rest ideas
+    go !before = \case
+      [] -> before
+      (c, severity) : rest ->
+        let Lint m = c.visit e
+         in case m env [] of
+              (# _, [] #) -> go before rest
+              (# _, ideas #) -> go (foldr (\i later -> i{hint = c.name, severity} : later) before ideas) rest
 
 -- | Runs the action, and carries on if it fails.
 attempt :: Lint () -> Lint ()
@@ -485,13 +501,13 @@ parameters lambda = do
 --
 -- > isBound "map"  -- True in map: builtins.map
 isBound :: Text -> Lint Bool
-isBound name = asking (Set.member name . (.context.bound))
+isBound name = asking (elem name . (.context.bound))
 
 -- | Whether a binding anywhere in the file defines the name, in a set too.
 --
 -- > isDefined "optional"  -- True in nixpkgs' lib/lists.nix, which defines it
 isDefined :: Text -> Lint Bool
-isDefined name = asking (Set.member name . (.context.defined))
+isDefined name = asking (elem name . (.context.defined))
 
 -- | Whether the node is the file's expression.
 --

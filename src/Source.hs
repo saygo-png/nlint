@@ -9,17 +9,20 @@ module Source (
   mkSource,
   position,
   slice,
+  sliceToken,
   skipTrivia,
   byteLength,
   takeBytes,
   dropBytes,
 ) where
 
-import Data.Array.Unboxed (UArray, bounds, listArray, (!))
+import Data.Array.ST (newArray, runSTUArray, writeArray)
+import Data.Array.Unboxed (UArray, bounds, (!))
 import Data.ByteString qualified as B
 import Data.Char (isSpace)
 import Data.Text qualified as T
-import Data.Text.Foreign qualified as T
+import Data.Text.Foreign qualified as F
+import Data.Text.Unsafe qualified as T
 import Idea (Pos (..))
 import Relude
 
@@ -31,14 +34,21 @@ data Range = Range {begin :: Int, end :: Int}
 -- | The text of a file, with where its lines start.
 data Source = Source
   { text :: Text
-  , lineStarts :: UArray Int Int
-  -- ^ The offset of the first character of each line, by its number.
+  , lineStarts :: ~(UArray Int Int)
+  -- ^ The offset of the first character of each line, by its number. Only worked out for a file with ideas.
   }
 
 -- | Indexes the text.
 mkSource :: Text -> Source
-mkSource text = Source{text, lineStarts = listArray (1, 1 + B.count newline bytes) (0 : map (+ 1) (B.elemIndices newline bytes))}
+mkSource text = Source{text, lineStarts}
   where
+    lineStarts = runSTUArray $ do
+      starts <- newArray (1, 1 + B.count newline bytes) 0
+      let go line offset = for_ (B.elemIndex newline (B.drop offset bytes)) $ \i -> do
+            writeArray starts line (offset + i + 1)
+            go (line + 1) (offset + i + 1)
+      go 2 0
+      pure starts
     bytes = encodeUtf8 text
     newline = 10 :: Word8
 
@@ -60,17 +70,21 @@ position src offset = Pos{line, column = T.length (slice src lineStart offset) +
 slice :: Source -> Int -> Int -> Text
 slice src begin end = takeBytes (end - max 0 begin) (dropBytes (max 0 begin) src.text)
 
+-- | The same, but from the start of a token to the end of one, inside the text. Checks nothing.
+sliceToken :: Source -> Int -> Int -> Text
+sliceToken src begin end = T.takeWord8 (end - begin) (T.dropWord8 begin src.text)
+
 -- | The length of the text in bytes, as offsets count.
 byteLength :: Text -> Int
 byteLength = T.lengthWord8
 
 -- | The first bytes of the text. Never splits a character: it takes all of the last one.
 takeBytes :: Int -> Text -> Text
-takeBytes n = T.takeWord8 (fromIntegral n)
+takeBytes n = F.takeWord8 (fromIntegral n)
 
 -- | The text without its first bytes. Never splits a character: it drops all of the last one.
 dropBytes :: Int -> Text -> Text
-dropBytes n = T.dropWord8 (fromIntegral n)
+dropBytes n = F.dropWord8 (fromIntegral n)
 
 -- | Skips whitespace and comments from an offset.
 skipTrivia :: Source -> Int -> Int

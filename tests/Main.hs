@@ -3,6 +3,7 @@ module Main (main) where
 
 import Check (Check (..))
 import Config
+import Data.ByteString.Builder (toLazyByteString)
 import Data.Text qualified as T
 import Idea
 import Lint
@@ -28,6 +29,21 @@ main = do
           input <- decodeUtf8 <$> readFileBS "tests/nixvim.nix"
           linted <- lintOne (checksFor []) False "tests/nixvim.nix" input
           assertBool "useRaw ran" (all ((/= "useRaw") . (.hint)) linted.ideas)
+      , testCase "checks name every kind of node they find something in" . forM_ cases $ \path -> do
+          input <- decodeUtf8 <$> readFileBS path
+          let checks = checksFor [minBound ..]
+              ideasOf cs = map showIdea . (.ideas) <$> lintOne cs False path input
+          named <- ideasOf checks
+          everywhere <- ideasOf [check{nodes = [minBound ..]} | check <- checks]
+          named @?= everywhere
+      , testCase "JSON escapes" $ do
+          let idea = Idea{hint = "h", severity = Hint, begin = Pos 1 2, end = Pos 3 4, from = "\"\\\b\f\n\r\t\x01\x1f/é😀\x7f", to = Nothing, why = "", edits = []}
+          decodeUtf8 (toLazyByteString (ideaJSON "a.nix" idea))
+            @?= ( "{\"endColumn\":4,\"endLine\":3,\"file\":\"a.nix\",\"fixable\":false,"
+                    <> "\"from\":\"\\\"\\\\\\b\\f\\n\\r\\t\\u0001\\u001f/é😀\x7f\","
+                    <> "\"hint\":\"h\",\"severity\":\"Hint\",\"startColumn\":2,\"startLine\":1,\"to\":null,\"why\":\"\"}" ::
+                    Text
+                )
       , testGroup "config" configTests
       , testProperty "position counts lines and characters" . forAll (toText <$> listOf (elements "a \t\nä")) $ \t ->
           let src = mkSource t

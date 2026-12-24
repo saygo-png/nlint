@@ -31,7 +31,7 @@ nixpkgsChecks =
 -- @_: { ... }@ and @{ ... }: { ... }@ are @{ ... }@. Modules are the file's expression,
 -- and what @imports@ lists.
 moduleFunction :: Check
-moduleFunction = Check "moduleFunction" $ \e -> do
+moduleFunction = Check "moduleFunction" (AbsNode : bindingNodes) $ \e -> do
   root <- isRoot e
   forEach ([e | root] <> [m | Bind ["imports"] (List ms) <- bindingsOf e, m <- ms]) $ \case
     m@(SetLambda [] True Nothing body) | isSetLiteral body -> unwrap m body why
@@ -46,7 +46,7 @@ moduleFunction = Check "moduleFunction" $ \e -> do
 -- Not the @config@ of a module, which mkIfConfig is for, nor in the file that defines the
 -- function: @optional = cond: elem: if cond then [ elem ] else [ ]@ must stay as it is.
 optionalIf :: Check
-optionalIf = Check "optionalIf" $ \parent -> do
+optionalIf = Check "optionalIf" parentNodes $ \parent -> do
   let configs = [value.range | Bind ["config"] value <- bindingsOf parent]
   forEach [e | e <- children parent, e.range `notElem` configs] $ \case
     e@(If c (List [x]) (List [])) -> optionalIn e "optional" c x
@@ -66,7 +66,7 @@ optionalIf = Check "optionalIf" $ \parent -> do
 -- An @if@ there makes the module system evaluate @c@ to see which options there are,
 -- and @c@ usually needs the config, which is infinite recursion.
 mkIfConfig :: Check
-mkIfConfig = Check "mkIfConfig" $ \case
+mkIfConfig = Check "mkIfConfig" [SetNode] $ \case
   Set bindings -> forEach bindings $ \b -> do
     Bind ["config"] value@(If c yes no) <- pure b
     let why = code "lib.mkIf" <> " avoids infinite recursion in the module system"
@@ -80,7 +80,7 @@ mkIfConfig = Check "mkIfConfig" $ \case
 
 -- | Tools that run while building, like @pkg-config@, in @buildInputs@ instead of @nativeBuildInputs@.
 nativeBuildInputs :: Check
-nativeBuildInputs = Check "nativeBuildInputs" $ \e ->
+nativeBuildInputs = Check "nativeBuildInputs" bindingNodes $ \e ->
   forEach [x | Bind ["buildInputs"] (List xs) <- bindingsOf e, x <- xs] $ \case
     x@(Sym tool) | tool `Set.member` buildTools -> report x (code tool <> " runs while building, so it goes in " <> code "nativeBuildInputs")
     _ -> pass
@@ -94,23 +94,23 @@ nativeBuildInputs = Check "nativeBuildInputs" $ \e ->
 -- | @stdenv.mkDerivation rec { ... }@: nixpkgs prefers @(finalAttrs: { ... })@,
 -- which overrides see, where @rec@ fixes the values before them.
 finalAttrs :: Check
-finalAttrs = Check "finalAttrs" $ \case
+finalAttrs = Check "finalAttrs" [AppNode] $ \case
   App f set@(RecSet _) | isLib "mkDerivation" f -> report (tokenAt set "rec") ("nixpkgs prefers " <> code "finalAttrs: { ... }" <> " to " <> code "rec")
   _ -> pass
 
 -- | @sha256 = "sha256-...";@ is @hash = "sha256-...";@, as fetchers take the hash as it's written.
 sriHash :: Check
-sriHash = Check "sriHash" $ \case
-  Set bindings | "hash" `Set.notMember` bindingNames bindings -> forEach bindings $ \b -> do
+sriHash = Check "sriHash" [SetNode] $ \case
+  Set bindings -> forEach bindings $ \b -> do
     Bind ["sha256"] (Str value) <- pure b
-    guard ("sha256-" `T.isPrefixOf` value)
+    guard ("sha256-" `T.isPrefixOf` value && not (bindings `defines` "hash"))
     let key = tokenAt b "sha256"
     suggest key (code "hash" <> " is for hashes like this one") [key `becomes` "hash"]
   _ -> pass
 
 -- | @name = "foo-${version}";@ could be @pname = "foo";@, as mkDerivation adds the version.
 pname :: Check
-pname = Check "pname" $ \e -> case e of
+pname = Check "pname" [SetNode] $ \e -> case e of
   _ | isSetLiteral e -> forEach (bindingsOf e) $ \b -> do
     Bind ["name"] value@Expr{node = NStr Nothing [Sym "version"]} <- pure b
     written <- sourceOf value
@@ -120,7 +120,7 @@ pname = Check "pname" $ \e -> case e of
 
 -- | @mkEnableOption "Enable foo"@ reads "Whether to enable Enable foo". It's @mkEnableOption "foo"@.
 mkEnableOptionText :: Check
-mkEnableOptionText = Check "mkEnableOptionText" $ \case
+mkEnableOptionText = Check "mkEnableOptionText" [AppNode] $ \case
   App f text@(Str s) | isLib "mkEnableOption" f -> do
     written <- sourceOf text
     guard ("\"" `T.isPrefixOf` written)
@@ -131,7 +131,7 @@ mkEnableOptionText = Check "mkEnableOptionText" $ \case
 -- | What nixpkgs' lib has deprecated: @lib.mdDoc x@ is @x@, @literalExample@ is @literalExpression@,
 -- @stdenv.lib@ is @lib@, and @types.string@ is @types.str@.
 deprecatedLib :: Check
-deprecatedLib = Check "deprecatedLib" $ \case
+deprecatedLib = Check "deprecatedLib" [VarNode, AppNode, SelectNode] $ \case
   e@(App f x) | isLib "mdDoc" f -> unwrap e x (code "mdDoc" <> " is gone, descriptions are Markdown")
   e | isLib "literalExample" e -> renamed e "literalExample" "literalExpression"
   e@(Select (Sym "stdenv") ("lib" : _)) -> do
@@ -150,7 +150,7 @@ deprecatedLib = Check "deprecatedLib" $ \case
 
 -- | @mkOption { default = ...; }@ without a @type@ or @description@.
 optionWithoutType :: Check
-optionWithoutType = Check "optionWithoutType" $ \case
+optionWithoutType = Check "optionWithoutType" [AppNode] $ \case
   App f (Set bindings) | isLib "mkOption" f -> do
     let names = bindingNames bindings
         missing = ["type" | "type" `Set.notMember` names] <> ["description" | "description" `Set.notMember` names && "internal" `Set.notMember` names]
@@ -161,7 +161,7 @@ optionWithoutType = Check "optionWithoutType" $ \case
 -- | @lib.concatStrings (map f xs)@ is @lib.concatMapStrings f xs@, and likewise for
 -- @concatStringsSep@, and @attrValues@ of @mapAttrs@.
 fuseLibMap :: Check
-fuseLibMap = Check "fuseLibMap" $ \case
+fuseLibMap = Check "fuseLibMap" [AppNode] $ \case
   e@(App (App f separator) (App (App g h) xs)) | isLib "concatStringsSep" f && isLib "map" g -> call e "concatMapStringsSep" [separator, h, xs]
   e@(App f (App (App g h) xs))
     | isLib "concatStrings" f && isLib "map" g -> call e "concatMapStrings" [h, xs]
@@ -170,19 +170,19 @@ fuseLibMap = Check "fuseLibMap" $ \case
 
 -- | @lib.head (lib.reverseList xs)@ is @lib.last xs@.
 manualLast :: Check
-manualLast = Check "manualLast" $ \case
+manualLast = Check "manualLast" [AppNode] $ \case
   e@(App f (App g xs)) | isLib "head" f && isLib "reverseList" g -> call e "last" [xs]
   _ -> pass
 
 -- | @lib.genList (_: x) n@ is @lib.replicate n x@.
 manualReplicate :: Check
-manualReplicate = Check "manualReplicate" $ \case
+manualReplicate = Check "manualReplicate" [AppNode] $ \case
   e@(App (App f (Lambda i x)) n) | isLib "genList" f && not (x `uses` i) -> call e "replicate" [n, x]
   _ -> pass
 
 -- | @if a > b then a else b@ is @lib.max a b@, and likewise for the other comparisons and @lib.min@.
 manualMax :: Check
-manualMax = Check "manualMax" $ \case
+manualMax = Check "manualMax" [IfNode] $ \case
   e@(If (Binary op a b) yes no) -> do
     aFirst <- (&&) <$> sameCode a yes <*> sameCode b no
     bFirst <- (&&) <$> sameCode a no <*> sameCode b yes

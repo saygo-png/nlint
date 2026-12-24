@@ -200,7 +200,7 @@ A round whose result doesn't parse is not applied.
 
 == Writing checks
 
-A check looks at every node of the file and suggests changes.
+A check names the kinds of node it looks at, sees every node of those in the file and suggests changes.
 Match nodes with the patterns from `src/Syntax.hs`,
 and suggest with the actions from `src/Check.hs`.
 The source text, the fix and the name go into the idea by themselves.
@@ -209,12 +209,15 @@ The source text, the fix and the name go into the idea by themselves.
 ----
 -- | `!true` is `false`.
 negatedBool :: Check
-negatedBool = Check "negatedBool" $ \case
+negatedBool = Check "negatedBool" [UnaryNode] $ \case
   e@(Not (Bool b)) -> replace e new ("`" <> new <> "` is clearer")
     where
       new = bool "true" "false" b
   _ -> pass
 ----
+
+The kinds are those of `NodeKind` in `src/Syntax.hs`. `bindingNodes` are the ones with bindings, and `parentNodes` the ones with nodes in them.
+A kind left out means missed ideas, and a test looks for that in every `tests/*.nix`.
 
 A failed match or `guard` just means no idea, also inside `forEach`, where it skips only that item.
 
@@ -240,7 +243,8 @@ The text it found, what it would become and the check's name go into the idea by
 Replacing a node keeps its parentheses.
 
 Patterns: `Sym`, `Bool`, `Null`, `Str`, `Uri`, `SearchPath`, `List`, `Set`, `RecSet`, `LegacyLet`, `Let`, `Not`, `Select`, `Bind`, `App`, `Update`, `Concat`, `Binary`, `Equal`, `NotEqual`, `HasAttr`, `If`, `With`, `Lambda`, `SetLambda`.
-For scopes: `uses`, `freeVars`, `bindingNames`, `usedByBindings`, `plainInherits`, `bindingsOf`, `children`, `universe`.
+For scopes: `uses`, `usesCount`, `useAny`, `usedOf`, `isClosed`, `bindingNames`, `defines`, `inBindings`, `plainInherits`, `bindingsOf`, `children`, `universe`.
+To go through all of a big node, `overNodes` is faster than `universe`, as it makes no list.
 `isAtom` says whether a node never needs parentheses, `isBool` whether it's sure to be a bool,
 and `precedence` and `precedenceOf "++"` how loosely a node or an operator binds.
 Add one to `src/Syntax.hs` when a check needs a node there isn't one for.
@@ -253,8 +257,8 @@ Cases whose name starts with `nixpkgs` or `nixvim` run with those checks too.
 `cabal bench` times parsing, linting and fixing files from nixpkgs (`bench/data`),
 lots of files at once, and each check on its own.
 `cabal bench --benchmark-options='+RTS -N1'` runs them on one core.
-Files are linted in parallel, and so are the nodes of a file.
-Linting the 10,000 lines of `all-packages.nix` takes about 80 ms on one core, a third of it parsing.
+Files are linted in parallel, and so are the parts of a big file.
+Linting the 10,000 lines of `all-packages.nix` takes about 35 ms on one core, about 40% of it parsing.
 
 == Tests
 

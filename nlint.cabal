@@ -70,8 +70,6 @@ library
     filepath,
     filepattern,
     HsYAML,
-    microaeson,
-    parallel,
     text >=2.0,
 
 executable nlint
@@ -81,7 +79,7 @@ executable nlint
   ghc-options:
     -threaded
     -rtsopts
-    "-with-rtsopts=-N -A8m"
+    "-with-rtsopts=-N -A4m -n1m"
 
   build-depends:
     base,
@@ -91,6 +89,7 @@ executable nlint
     filepath,
     nlint,
     optparse-applicative,
+    unix,
 
 benchmark nlint-bench
   import: common-options
@@ -100,7 +99,7 @@ benchmark nlint-bench
   ghc-options:
     -threaded
     -rtsopts
-    "-with-rtsopts=-N -A8m"
+    "-with-rtsopts=-N -A4m -n1m"
 
   build-depends:
     nlint,
@@ -113,6 +112,7 @@ test-suite nlint-test
   main-is: Main.hs
   hs-source-dirs: tests
   build-depends:
+    bytestring,
     directory,
     filepath,
     nlint,

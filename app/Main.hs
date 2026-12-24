@@ -7,6 +7,7 @@ module Main (main) where
 
 import Config
 import Data.ByteString qualified as B
+import Data.ByteString.Builder (Builder, byteString, toLazyByteString)
 import Data.Map.Strict qualified as Map
 import Data.Text.IO qualified as T
 import GHC.Clock (getMonotonicTime)
@@ -16,8 +17,10 @@ import Options.Applicative
 import Pretty (ideaPretty, summaryPretty)
 import Relude hiding (fix)
 import System.Directory.OsPath (doesDirectoryExist, listDirectory, pathIsSymbolicLink)
+import System.Exit (ExitCode (..))
 import System.IO (hIsTerminalDevice, hSetEncoding, utf8)
 import System.OsPath (OsPath, decodeFS, encodeFS, osp, takeExtension, unpack, unsafeFromChar, (</>))
+import System.Posix.Process (exitImmediately)
 
 data Options = Options
   { fix :: Bool
@@ -108,26 +111,29 @@ main = do
   -- Which config to read is an argument, and the config has arguments too.
   given <- parseArguments args
   (root, config) <- either (die . toString) pure =<< loadConfig given.configs
-  opts <- parseArguments (map toString config.arguments <> args)
+  opts <- if null config.arguments then pure given else parseArguments (map toString config.arguments <> args)
   start <- getMonotonicTime
   roots <- traverse encodeFS opts.files
   paths <- expandPaths roots
   when (opts.toStdout && (not opts.fix || length paths /= 1)) $ die "--stdout needs --fix and exactly one file"
   let groups = [Nixpkgs | opts.nixpkgs] <> [Nixvim | opts.nixvim]
       lintsOf = lintsFor (config <> mempty{rules = [Rule Ignore opts.ignored Nothing | not (null opts.ignored)]}) groups
+      -- What to look for in any file, if the config doesn't look at paths. Working that out for
+      -- each file takes a while, and so does resolving symlinks.
+      sameLints = lintsOf ""
   -- Colors only for a terminal, and not if NO_COLOR is set (https://no-color.org).
   color <- (&&) <$> hIsTerminalDevice stdout <*> (maybe True null <$> lookupEnv "NO_COLOR")
   let render path idea
         | opts.toDefault || opts.toStdout = []
-        | opts.json = [toStrict (ideaJSON path idea)]
-        | otherwise = [encodeUtf8 (ideaPretty color path idea <> "\n")]
-      -- Copied, as each piece can hold on to a much larger buffer.
-      together pieces = B.copy (B.intercalate (if opts.json then "," else "") pieces)
+        | opts.json = [ideaJSON path idea]
+        | otherwise = [byteString (encodeUtf8 (ideaPretty color path idea <> "\n"))]
+      together :: [Builder] -> ByteString
+      -- Copied, as it can hold on to a much larger buffer.
+      together pieces = B.copy (toStrict (toLazyByteString (mconcat (if opts.json then intersperse "," pieces else pieces))))
   -- Each file goes from reading to rendering before the next, so only a few are in memory at once.
   results <- flip concurrently paths $ \osPath -> do
     path <- decodeFS osPath
-    -- Resolving symlinks takes a while, so only for configs that look at paths.
-    lints <- lintsOf <$> if any (isJust . (.within)) config.rules then relativeTo root path else pure path
+    lints <- if any (isJust . (.within)) config.rules then lintsOf <$> relativeTo root path else pure sameLints
     input <- decodeUtf8 <$> readFileBS path
     linted <- lintFile (opts.fix && not opts.toDefault) lints path input
     forM linted $ \file ->
@@ -160,4 +166,8 @@ main = do
     let files = length paths
         ms = round ((end - start) * 1000) :: Int
     T.hPutStrLn stderr ("linted " <> show files <> (if files == 1 then " file" else " files") <> " in " <> show ms <> "ms")
-  when (any isLeft results || (count > 0 && not opts.toDefault)) exitFailure
+  let code = if any isLeft results || (count > 0 && not opts.toDefault) then ExitFailure 1 else ExitSuccess
+  -- Exiting as usual first collects garbage and stops every thread, which takes about half a millisecond,
+  -- a lot next to a small file. The price: +RTS -s and -p have nothing to say.
+  traverse_ hFlush [stdout, stderr]
+  exitImmediately code

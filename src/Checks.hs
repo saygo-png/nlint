@@ -63,7 +63,7 @@ defaultChecks =
 
 -- | @!true@ is @false@.
 negatedBool :: Check
-negatedBool = Check "negatedBool" $ \case
+negatedBool = Check "negatedBool" [UnaryNode] $ \case
   e@(Not (Bool b)) -> replace e new (code new <> " is clearer")
     where
       new = bool "true" "false" b
@@ -71,20 +71,20 @@ negatedBool = Check "negatedBool" $ \case
 
 -- | @let in x@ is @x@.
 emptyLet :: Check
-emptyLet = Check "emptyLet" $ \case
+emptyLet = Check "emptyLet" [LetNode] $ \case
   e@(Let [] body) -> unwrap e body "An empty let in does nothing"
   _ -> pass
 
 -- | @inherit (x);@ does nothing.
 emptyInherit :: Check
-emptyInherit = Check "emptyInherit" $ \e ->
+emptyInherit = Check "emptyInherit" bindingNodes $ \e ->
   forEach (bindingsOf e) $ \case
     b@(Inherit _ [] _) -> delete b "An empty inherit does nothing"
     _ -> pass
 
 -- | @builtins.map@ is @map@.
 globalBuiltins :: Check
-globalBuiltins = Check "globalBuiltins" $ \e -> do
+globalBuiltins = Check "globalBuiltins" [SelectNode] $ \e -> do
   name <- builtin e
   guard (name `Set.member` alwaysInScope)
   shadowed <- isBound name
@@ -101,58 +101,62 @@ alwaysInScope =
 
 -- | @let x = 1; in 2@ and @let inherit (x) a; in 2@.
 unusedLetBind :: Check
-unusedLetBind = Check "unusedLetBind" $ \case
+unusedLetBind = Check "unusedLetBind" [LetNode] $ \case
   Let bindings body -> do
-    let usedByBody = uses body
-    forEach (withOthers (\b -> usedByBindings [b] <> bindingNames [b]) bindings) $ \(binding, inOthers) -> do
-      let unused name = not (usedByBody name) && not (inOthers name)
+    let names = bindingNames bindings
+        usedByBody = usedOf [body] names
+        usedBy binding = usedOf (toList binding) names
+    forEach (withOthers (\b -> usedBy b <> bindingNames [b]) bindings) $ \(binding, inOthers) -> do
+      let unused name = name `Set.notMember` usedByBody && not (inOthers name)
           why name = code name <> " is never used"
       case binding of
         Bind [name] _ | unused name -> delete binding (why name)
         Inherit _ [(name, _)] _ | unused name -> delete binding (why name)
-        Inherit _ names _ -> forEach names $ \(name, place) -> do
+        Inherit _ inherited _ -> forEach inherited $ \(name, place) -> do
           -- The other names could need it for their scope.
-          guard (unused name && name `Set.notMember` usedByBindings [binding])
+          guard (unused name && name `Set.notMember` usedBy binding)
           delete place (why name)
         _ -> pass
   _ -> pass
 
 -- | @x: 1@, @{ x }: 1@ and @args\@{ ... }: 1@.
 unusedArg :: Check
-unusedArg = Check "unusedArg" $ \case
+unusedArg = Check "unusedArg" [AbsNode] $ \case
   e@(Lambda arg body) -> do
-    guard (unused (freeVars body) arg)
+    guard (named arg && not (body `uses` arg))
     replace (tokenAt e arg) "_" (code arg <> " is never used")
   e@(SetLambda formals variadic args body) -> do
-    let unused' = unused (freeVars body <> foldMap freeVars (mapMaybe snd formals))
+    let names = Set.fromList (filter named (toList args <> map fst formals))
+        used = usedOf (body : mapMaybe snd formals) names
+        unused name = named name && name `Set.notMember` used
     forEach formals $ \(name, _) -> do
-      guard (unused' name)
+      guard (unused name)
       -- Without `...`, calling it with the argument would become an error.
       fixOnlyIf variadic $ suggest (parameters e) (code name <> " is never used") [remove (formal e name)]
     forEach (maybeToList args) $ \name -> do
-      guard (unused' name)
+      guard (unused name)
       suggest (parameters e) (code name <> " is never used") [remove (argsPattern e)]
   _ -> pass
   where
-    unused used name = not ("_" `T.isPrefixOf` name) && name `Set.notMember` used
+    named name = not ("_" `T.isPrefixOf` name)
 
 -- | @rec { a = 1; }@.
 unneededRec :: Check
-unneededRec = Check "unneededRec" $ \case
+unneededRec = Check "unneededRec" [SetNode] $ \case
   e@(RecSet bindings) -> do
-    guard (Set.disjoint (bindingNames bindings) (usedByBindings bindings))
+    guard (not (inBindings bindings `useAny` bindingNames bindings))
     delete (tokenAt e "rec") "Nothing in the set refers to the set's own names"
   _ -> pass
 
 -- | @[ a ] ++ [ b ]@ is @[ a b ]@.
 listLiteralConcat :: Check
-listLiteralConcat = Check "listLiteralConcat" $ \case
+listLiteralConcat = Check "listLiteralConcat" [BinaryNode] $ \case
   e@(Concat a@(List (_ : _)) b@(List (_ : _))) -> mergeLiterals e a b "Two list literals can be one"
   _ -> pass
 
 -- | @{ a = 1; } \/\/ { b = 2; }@ is @{ a = 1; b = 2; }@.
 setLiteralUpdate :: Check
-setLiteralUpdate = Check "setLiteralUpdate" $ \case
+setLiteralUpdate = Check "setLiteralUpdate" [BinaryNode] $ \case
   e@(Update a@(Set as@(_ : _)) b@(Set bs@(_ : _))) ->
     -- Merged, a name both define would be an error, and nested names would merge instead of being replaced.
     fixOnlyIf (Set.disjoint (bindingNames as) (bindingNames bs) && all hasStaticName (as <> bs))
@@ -171,14 +175,14 @@ setLiteralUpdate = Check "setLiteralUpdate" $ \case
 
 -- | @x \/\/ {}@ is @x@.
 updateEmptySet :: Check
-updateEmptySet = Check "updateEmptySet" $ \case
+updateEmptySet = Check "updateEmptySet" [BinaryNode] $ \case
   e@(Update x (Set [])) -> unwrap e x "Updating with an empty set does nothing"
   e@(Update (Set []) x) -> unwrap e x "Updating an empty set does nothing"
   _ -> pass
 
 -- | @x: f x@ is @f@.
 etaReduce :: Check
-etaReduce = Check "etaReduce" $ \case
+etaReduce = Check "etaReduce" [AbsNode] $ \case
   e@(Lambda x (App f (Sym x')))
     | x == x' && not (f `uses` x) ->
         -- `builtins.functionArgs`, which callPackage uses, sees the difference.
@@ -187,9 +191,9 @@ etaReduce = Check "etaReduce" $ \case
 
 -- | @x: let a = 1; in a@ is @let a = 1; in x: a@, which defines a once.
 freeLetInFunc :: Check
-freeLetInFunc = Check "freeLetInFunc" $ \case
+freeLetInFunc = Check "freeLetInFunc" [AbsNode] $ \case
   e@(Lambda x letIn@(Let bindings body)) -> do
-    guard (x `Set.notMember` usedByBindings bindings && x `Set.notMember` bindingNames bindings)
+    guard (not (inBindings bindings `useAny` one x) && not (bindings `defines` x))
     suggest
       (e `upTo` body)
       ("The let doesn't use " <> code x <> ", so it can be outside the function")
@@ -198,21 +202,26 @@ freeLetInFunc = Check "freeLetInFunc" $ \case
 
 -- | @let a = 1; in rec { inherit a; }@ could be @rec { a = 1; }@.
 letInInheritRecset :: Check
-letInInheritRecset = Check "letInInheritRecset" $ \case
+letInInheritRecset = Check "letInInheritRecset" [LetNode] $ \case
   Let bindings body -> do
-    let usesInBody = usesCount body
-        recSets = [set | RecSet set <- universe body]
-    forEach (withOthers (\b -> usedByBindings [b]) bindings) $ \(binding, usedByOthers) -> do
+    let recSets = overNodes withInherits [] body
+        names = bindingNames bindings
+    guard (not (null recSets))
+    forEach (withOthers (\b -> usedOf (toList b) names) bindings) $ \(binding, usedByOthers) -> do
       Bind [name] value <- pure binding
-      guard (not (usedByOthers name) && usesInBody name == 1)
-      forEach recSets $ \set ->
-        when (name `Set.member` plainInherits set && Set.disjoint (freeVars value) (bindingNames set))
+      guard (any (Set.member name . snd) recSets && not (usedByOthers name) && usesCount body name == 1)
+      forEach recSets $ \(set, inherited) ->
+        when (name `Set.member` inherited && not ([value] `useAny` bindingNames set))
           $ report binding (code name <> " is only inherited by a rec set, it could be defined there")
   _ -> pass
+  where
+    withInherits found = \case
+      RecSet set | inherited <- plainInherits set, not (null inherited) -> (set, inherited) : found
+      _ -> found
 
 -- | @{ x = x; }@ is @{ inherit x; }@.
 diyInherit :: Check
-diyInherit = Check "diyInherit" $ \e ->
+diyInherit = Check "diyInherit" bindingNodes $ \e ->
   forEach (bindingsOf e) $ \binding -> do
     Bind [name] (Sym value) <- pure binding
     guard (name == value)
@@ -222,30 +231,38 @@ diyInherit = Check "diyInherit" $ \e ->
 
 -- | @x: { name = x; }@ could be @name: { inherit name; }@.
 unfortunateArgName :: Check
-unfortunateArgName = Check "unfortunateArgName" $ \case
-  Lambda arg body -> forEach (concatMap bindingsOf (universe body)) $ \binding -> do
-    Bind [name] (Sym value) <- pure binding
-    -- Renamed, the argument must not take the place of something else called that.
-    guard (value == arg && name /= arg && name `Set.notMember` (freeVars body <> boundNames body))
-    report binding ("Calling the argument " <> code name <> " would allow " <> code ("inherit " <> name <> ";"))
+unfortunateArgName = Check "unfortunateArgName" [AbsNode] $ \case
+  Lambda arg body -> do
+    let found = bindingsTo arg body
+        -- Renamed, the argument must not take the place of something else called that.
+        taken = usedOf [body] (Set.fromList (map fst found)) <> Set.fromList (boundNames body)
+    forEach found $ \(name, binding) -> do
+      guard (name /= arg && name `Set.notMember` taken)
+      report binding ("Calling the argument " <> code name <> " would allow " <> code ("inherit " <> name <> ";"))
   _ -> pass
+  where
+    -- Every lambda looks for these in all of its body, and most have none.
+    bindingsTo arg = reverse . overNodes (\found e -> foldl' (bindingTo arg) found (bindingsOf e)) []
+    bindingTo arg found = \case
+      binding@(Bind [name] (Sym value)) | value == arg -> (name, binding) : found
+      _ -> found
 
 -- | @let a = 1; in let b = 2; in c@ is @let a = 1; b = 2; in c@.
 sequentialLet :: Check
-sequentialLet = Check "sequentialLet" $ \case
+sequentialLet = Check "sequentialLet" [LetNode] $ \case
   Let outer inner@(Let innerBindings _) -> do
     lastBinding : _ <- pure (reverse outer)
     let inLet = tokenAfter lastBinding "in" `through` tokenAt inner "let"
         -- Merged, the outer bindings would see the inner ones.
         safe =
           Set.disjoint (bindingNames outer) (bindingNames innerBindings)
-            && Set.disjoint (bindingNames innerBindings) (usedByBindings outer)
+            && not (inBindings outer `useAny` bindingNames innerBindings)
     fixOnlyIf safe $ suggest inLet "One let can define all of these" [removeKeepingComments inLet]
   _ -> pass
 
 -- | @x == true@ is @x@.
 boolComparison :: Check
-boolComparison = Check "boolComparison" $ \case
+boolComparison = Check "boolComparison" [BinaryNode] $ \case
   e@(Equal x (Bool b)) -> compared e x b
   e@(Equal (Bool b) x) -> compared e x b
   e@(NotEqual x (Bool b)) -> compared e x (not b)
@@ -260,7 +277,7 @@ boolComparison = Check "boolComparison" $ \case
 
 -- | @!(a == b)@ is @(a != b)@, and likewise for the other comparisons. Nix itself reads @a <= b@ as @!(b < a)@.
 boolSimplification :: Check
-boolSimplification = Check "boolSimplification" $ \case
+boolSimplification = Check "boolSimplification" [UnaryNode] $ \case
   e@(Not inner@(Binary op a _)) -> do
     Just opposite <- pure (lookup op opposites)
     suggest e (code opposite <> " says it directly") [remove (e `upTo` inner), tokenAfter a op `becomes` opposite]
@@ -271,36 +288,36 @@ boolSimplification = Check "boolSimplification" $ \case
 
 -- | @builtins.toPath@ is deprecated.
 deprecatedToPath :: Check
-deprecatedToPath = Check "deprecatedToPath" $ \e -> do
+deprecatedToPath = Check "deprecatedToPath" [SelectNode] $ \e -> do
   "toPath" <- builtin e
   report e (code "builtins.toPath" <> " is deprecated, " <> code "/. + s" <> " makes a path of a string")
 
 -- | @[ ] ++ x@ is @x@.
 emptyListConcat :: Check
-emptyListConcat = Check "emptyListConcat" $ \case
+emptyListConcat = Check "emptyListConcat" [BinaryNode] $ \case
   e@(Concat (List []) x) -> unwrap e x "Concatenating an empty list does nothing"
   e@(Concat x (List [])) -> unwrap e x "Concatenating an empty list does nothing"
   _ -> pass
 
 -- | @{ ... }: 1@ is @\_: 1@, but not for modules, where @{ ... }:@ is the custom.
 emptyPattern :: Check
-emptyPattern = Check "emptyPattern" $ \case
+emptyPattern = Check "emptyPattern" [AbsNode] $ \case
   e@(SetLambda [] True Nothing body) | not (isModule body) -> replace (parameters e) "_" (code "_" <> " says the argument is ignored")
   _ -> pass
   where
     isModule = \case
-      Set bindings -> "imports" `Set.member` bindingNames bindings
+      Set bindings -> bindings `defines` "imports"
       _ -> False
 
 -- | @args\@{ ... }: args@ is @args: args@.
 redundantPatternBind :: Check
-redundantPatternBind = Check "redundantPatternBind" $ \case
+redundantPatternBind = Check "redundantPatternBind" [AbsNode] $ \case
   e@(SetLambda [] True (Just args) _) -> replace (parameters e) args "The pattern takes nothing out of the argument"
   _ -> pass
 
 -- | The undocumented @let { body = x; }@ is @rec { body = x; }.body@.
 legacyLet :: Check
-legacyLet = Check "legacyLet" $ \case
+legacyLet = Check "legacyLet" [LegacyLetNode] $ \case
   e@(LegacyLet _) ->
     suggest
       e
@@ -310,7 +327,7 @@ legacyLet = Check "legacyLet" $ \case
 
 -- | @{ a = x.a; }@ is @{ inherit (x) a; }@.
 manualInheritFrom :: Check
-manualInheritFrom = Check "manualInheritFrom" $ \e ->
+manualInheritFrom = Check "manualInheritFrom" bindingNodes $ \e ->
   forEach (bindingsOf e) $ \binding -> do
     -- Quoted names aren't plain, so they all can be written in an inherit.
     Bind [name] (Select scope path) <- pure binding
@@ -324,22 +341,25 @@ manualInheritFrom = Check "manualInheritFrom" $ \e ->
 
 -- | @{ a.x = 1; a.y = 2; a.z = 3; }@ could be @{ a = { x = 1; y = 2; z = 3; }; }@.
 repeatedKeys :: Check
-repeatedKeys = Check "repeatedKeys" $ \case
-  Set bindings -> forEach (Map.toList (Map.fromListWith (flip (<>)) [(key, [(b, rest)]) | b@(Bind (key : rest) _) <- bindings])) $ \(key, same) -> do
-    (firstBinding, _ : _) : _ <- pure same
-    guard (length same >= 3)
-    report firstBinding (code key <> " is set " <> show (length same) <> " times, " <> code (key <> " = { ... };") <> " would say it once")
+repeatedKeys = Check "repeatedKeys" [SetNode] $ \case
+  Set bindings -> do
+    let dotted = Set.fromList [key | Bind (key : _ : _) _ <- bindings]
+        byKey = Map.fromListWith (flip (<>)) [(key, [(b, rest)]) | not (null dotted), b@(Bind (key : rest) _) <- bindings, key `Set.member` dotted]
+    forEach (Map.toList byKey) $ \(key, same) -> do
+      (firstBinding, _ : _) : _ <- pure same
+      guard (length same >= 3)
+      report firstBinding (code key <> " is set " <> show (length same) <> " times, " <> code (key <> " = { ... };") <> " would say it once")
   _ -> pass
 
 -- | @github:a\/b@ is @\"github:a\/b\"@, see https://github.com/NixOS/rfcs/blob/master/rfcs/0045-deprecate-url-syntax.md.
 unquotedUri :: Check
-unquotedUri = Check "unquotedUri" $ \case
+unquotedUri = Check "unquotedUri" [UriNode] $ \case
   e@(Uri uri) -> replace e ("\"" <> uri <> "\"") "URLs without quotes are deprecated"
   _ -> pass
 
 -- | @if x ? a then x.a else y@ is @x.a or y@.
 uselessHasAttr :: Check
-uselessHasAttr = Check "uselessHasAttr" $ \case
+uselessHasAttr = Check "uselessHasAttr" [IfNode] $ \case
   e@(If (HasAttr set path) value@(Select _ _) fallback) -> do
     setCode <- sourceOf (extent set)
     selected <- sourceOf value
@@ -351,8 +371,10 @@ uselessHasAttr = Check "uselessHasAttr" $ \case
 -- | @f (x)@, @a = (f x);@, @let a = (f x); in (f x)@, @if (a == b) then (f x) else y@, @x: (f x)@,
 -- @with (f x); y@ and @(f x) y@.
 uselessParens :: Check
-uselessParens = Check "uselessParens" $ \e -> do
-  let atoms = filter isAtom (children e)
+uselessParens = Check "uselessParens" parentNodes $ \e -> do
+  -- Most nodes stop here.
+  guard (foldl' (\found x -> found || hasParens x) False e.node)
+  let atoms = [x | x <- children e, isAtom x]
       values = [value | NamedVar _ value _ <- bindingsOf e]
       delimited =
         values <> case e of
@@ -371,34 +393,43 @@ uselessParens = Check "uselessParens" $ \e -> do
 
 -- | @with lib; 1@ is @1@: nothing in the body could come from the @with@.
 uselessWith :: Check
-uselessWith = Check "uselessWith" $ \case
-  e@(With _ body) | Set.null (freeVars body) -> unwrap e body "Nothing in the body could come from the with"
+uselessWith = Check "uselessWith" [WithNode] $ \case
+  e@(With _ body) | isClosed body -> unwrap e body "Nothing in the body could come from the with"
   _ -> pass
 
 -- | @inherit (lib) a; inherit (lib) b;@ is @inherit (lib) a b;@, for inherits next to each other.
 -- The names go into the first, one a line if it has them one a line.
 mergeInherits :: Check
-mergeInherits = Check "mergeInherits" $ \e -> do
-  -- Empty ones are emptyInherit's.
-  scoped <- forM (bindingsOf e) $ \case
-    b@(Inherit scope (_ : _) _) -> Just . (,b) <$> traverse sourceOf scope
-    _ -> pure Nothing
-  forEach (groupBy ((==) `on` fmap fst) scoped) $ \case
-    Just (_, kept) : rest@(_ : _) -> do
-      written <- sourceOf kept
-      let r = bindingRange kept
-          -- Before the whitespace and the ; after its last name.
-          afterNames = r.begin + byteLength (T.dropWhileEnd isSpace (T.dropEnd 1 written))
-          indent = T.takeWhile isSpace (T.drop 1 (snd (T.breakOn "\n" written)))
-          separator = if "\n" `T.isInfixOf` written then "\n" <> indent else " "
-      -- As written, as some may be quoted.
-      names <- traverse sourceOf [place | Just (_, Inherit _ inherited _) <- rest, (_, place) <- inherited]
-      suggest kept "One inherit can take all of these" (Range afterNames afterNames `becomes` foldMap (separator <>) names : [remove b | Just (_, b) <- rest])
-    _ -> pass
+mergeInherits = Check "mergeInherits" bindingNodes $ \e -> do
+  forEach (inheritsInARow (bindingsOf e)) $ \inherits -> do
+    scoped <- forM inherits $ \b -> (,b) <$> traverse sourceOf (scopeOf b)
+    forEach (groupBy ((==) `on` fst) scoped) $ \case
+      (_, kept) : rest@(_ : _) -> do
+        written <- sourceOf kept
+        let r = bindingRange kept
+            -- Before the whitespace and the ; after its last name.
+            afterNames = r.begin + byteLength (T.dropWhileEnd isSpace (T.dropEnd 1 written))
+            indent = T.takeWhile isSpace (T.drop 1 (snd (T.breakOn "\n" written)))
+            separator = if "\n" `T.isInfixOf` written then "\n" <> indent else " "
+        -- As written, as some may be quoted.
+        names <- traverse sourceOf [place | (_, Inherit _ inherited _) <- rest, (_, place) <- inherited]
+        suggest kept "One inherit can take all of these" (Range afterNames afterNames `becomes` foldMap (separator <>) names : [remove b | (_, b) <- rest])
+      _ -> pass
+  where
+    -- Without the empty ones, which are emptyInherit's.
+    inheritsInARow bindings = case dropWhile (not . isInherit) bindings of
+      [] -> []
+      found -> let (inherits, rest) = span isInherit found in [inherits | _ : _ : _ <- [inherits]] <> inheritsInARow rest
+    isInherit = \case
+      Inherit _ (_ : _) _ -> True
+      _ -> False
+    scopeOf = \case
+      Inherit scope _ _ -> scope
+      NamedVar{} -> Nothing
 
 -- | @if c then true else false@ is @c@, @if c then true else x@ is @c || x@, and likewise for @&&@ and @!c@.
 boolIf :: Check
-boolIf = Check "boolIf" $ \case
+boolIf = Check "boolIf" [IfNode] $ \case
   -- Unless c is a bool, which the if would complain about.
   e@(If c (Bool True) (Bool False)) -> fixOnlyIf (isBool c) $ unwrap e c "This is the condition itself"
   e@(If c (Bool False) (Bool True)) -> do
@@ -432,14 +463,14 @@ boolIf = Check "boolIf" $ \case
 -- | @fetchTarball url@ and @fetchurl url@ without a hash, @fetchGit@ without a @rev@,
 -- and @import <nixpkgs>@ depend on more than the file: what's online now, or NIX_PATH.
 impureFetch :: Check
-impureFetch = Check "impureFetch" $ \case
+impureFetch = Check "impureFetch" [AppNode] $ \case
   e@(App (Sym "import") (SearchPath path)) -> report e (code ("import " <> path) <> " depends on NIX_PATH")
   e@(App f arg) -> do
     name <- builtin f <|> globalFetch f
     case (name, arg) of
-      ("fetchGit", Set bindings) | "rev" `Set.member` bindingNames bindings -> pass
+      ("fetchGit", Set bindings) | bindings `defines` "rev" -> pass
       ("fetchGit", _) -> report e (code "fetchGit" <> " without a " <> code "rev" <> " fetches whatever the branch has now")
-      (_, Set bindings) | not (Set.disjoint (bindingNames bindings) (one "sha256" <> one "hash")) -> pass
+      (_, Set bindings) | any (bindings `defines`) ["sha256", "hash"] -> pass
       _ | name `elem` ["fetchTarball", "fetchurl"] -> report e (code name <> " without a hash fetches whatever is there now")
       _ -> pass
   _ -> pass
@@ -454,7 +485,7 @@ impureFetch = Check "impureFetch" $ \case
 
 -- | @with lib; x@ hides where the names in @x@ come from.
 avoidWith :: Check
-avoidWith = Check "avoidWith" $ \case
+avoidWith = Check "avoidWith" [WithNode] $ \case
   e@(With scope _) ->
     report
       (tokenAt e "with" `through` scope)
@@ -463,7 +494,7 @@ avoidWith = Check "avoidWith" $ \case
 
 -- | @!(!x)@ is @x@.
 doubleNegation :: Check
-doubleNegation = Check "doubleNegation" $ \case
+doubleNegation = Check "doubleNegation" [UnaryNode] $ \case
   -- Unless x isn't a bool, which ! would complain about.
   e@(Not (Not x)) -> do
     called <- optional (callsPredicate x)
@@ -477,7 +508,7 @@ doubleNegation = Check "doubleNegation" $ \case
 
 -- | @if c then x else x@ is @x@.
 sameBranches :: Check
-sameBranches = Check "sameBranches" $ \case
+sameBranches = Check "sameBranches" [IfNode] $ \case
   e@(If _ yes no) -> do
     equal <- sameCode yes no
     guard equal
@@ -488,7 +519,7 @@ sameBranches = Check "sameBranches" $ \case
 -- | @if a then x else if b then x else y@ is @if a || b then x else y@,
 -- and @if a then if b then x else y else y@ is @if a && b then x else y@.
 nestedIf :: Check
-nestedIf = Check "nestedIf" $ \case
+nestedIf = Check "nestedIf" [IfNode] $ \case
   e@(If a x inner@(If b x' y)) -> do
     equal <- sameCode x x'
     different <- not <$> sameCode x' y
@@ -509,7 +540,7 @@ nestedIf = Check "nestedIf" $ \case
 
 -- | @builtins.length x == 0@ is @x == [ ]@.
 emptyLength :: Check
-emptyLength = Check "emptyLength" $ \case
+emptyLength = Check "emptyLength" [BinaryNode] $ \case
   e@(Binary op a b) -> compared e op a b <|> (flipped op >>= \op' -> compared e op' b a)
   _ -> pass
   where
@@ -528,7 +559,7 @@ emptyLength = Check "emptyLength" $ \case
 
 -- | @builtins.elem x [ y ]@ is @x == y@.
 singletonElem :: Check
-singletonElem = Check "singletonElem" $ \case
+singletonElem = Check "singletonElem" [AppNode] $ \case
   e@(App (App f x) (List [y])) -> do
     _ <- function "elem" f
     new <- (\xCode yCode -> xCode <> " == " <> yCode) <$> operand (precedenceOf "<") x <*> operand (precedenceOf "<") y
@@ -537,7 +568,7 @@ singletonElem = Check "singletonElem" $ \case
 
 -- | @builtins.any (x: x == y)@ is @builtins.elem y@, and @builtins.all (x: x != y) xs@ is @!builtins.elem y xs@.
 anyEqual :: Check
-anyEqual = Check "anyEqual" $ \case
+anyEqual = Check "anyEqual" [AppNode] $ \case
   e@(App f (Lambda x (Equal a b))) -> do
     named <- function "any" f
     y <- other x a b
@@ -560,7 +591,7 @@ anyEqual = Check "anyEqual" $ \case
 
 -- | @builtins.any (x: !p x) xs@ is @!builtins.all (x: p x) xs@, and the other way round.
 hoistNot :: Check
-hoistNot = Check "hoistNot" $ \case
+hoistNot = Check "hoistNot" [AppNode] $ \case
   e@(App (App f (Lambda x (Not p))) xs) -> do
     (named, opposite) <- ((,"all") <$> function "any" f) <|> ((,"any") <$> function "all" f)
     pCode <- sourceOf p
@@ -575,7 +606,7 @@ hoistNot = Check "hoistNot" $ \case
 
 -- | @map (x: x) xs@ is @xs@, and likewise for @mapAttrs@. @concatMap (x: x)@ is @concatLists@.
 identityMap :: Check
-identityMap = Check "identityMap" $ \case
+identityMap = Check "identityMap" [AppNode] $ \case
   e@(App (App f g) xs) | isIdentity g -> function "map" f *> unwrap e xs why
   e@(App (App f (Lambda _ g)) xs) | isIdentity g -> function "mapAttrs" f *> unwrap e xs why
   e@(App f g) | isIdentity g -> do
@@ -588,7 +619,7 @@ identityMap = Check "identityMap" $ \case
 
 -- | @builtins.concatLists (map f xs)@ is @builtins.concatMap f xs@.
 fuseConcatMap :: Check
-fuseConcatMap = Check "fuseConcatMap" $ \case
+fuseConcatMap = Check "fuseConcatMap" [AppNode] $ \case
   e@(App f (App (App g h) xs)) -> do
     named <- function "concatLists" f
     _ <- function "map" g
@@ -598,7 +629,7 @@ fuseConcatMap = Check "fuseConcatMap" $ \case
 
 -- | @builtins.concatLists [ a b ]@ is @a ++ b@.
 concatListLiterals :: Check
-concatListLiterals = Check "concatListLiterals" $ \case
+concatListLiterals = Check "concatListLiterals" [AppNode] $ \case
   e@(App f (List [a, b])) -> do
     _ <- function "concatLists" f
     new <- (\aCode bCode -> aCode <> " ++ " <> bCode) <$> operand (precedenceOf "++" - 1) a <*> operand (precedenceOf "++") b
@@ -608,7 +639,7 @@ concatListLiterals = Check "concatListLiterals" $ \case
 -- | @builtins.foldl' (acc: x: acc ++ f x) [ ]@ is @builtins.concatMap (x: f x)@, which doesn't copy the list
 -- for every element, and likewise @&&@ and @||@ are @all@ and @any@.
 manualFold :: Check
-manualFold = Check "manualFold" $ \case
+manualFold = Check "manualFold" [AppNode] $ \case
   e@(App (App f (Lambda a (Lambda b (Binary op l r)))) initial) -> do
     -- What each element adds: the right side in a left fold and the left side in a right fold.
     (named, acc, x, soFar, item) <-
@@ -628,7 +659,7 @@ manualFold = Check "manualFold" $ \case
 
 -- | @builtins.elemAt xs 0@ is @builtins.head xs@.
 elemAtZero :: Check
-elemAtZero = Check "elemAtZero" $ \case
+elemAtZero = Check "elemAtZero" [AppNode] $ \case
   e@(App (App f xs) index) -> do
     named <- function "elemAt" f
     "0" <- sourceOf index

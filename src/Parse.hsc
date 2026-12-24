@@ -3,7 +3,6 @@
 -- | Parsing Nix with nixon, into the syntax tree of "Syntax".
 module Parse (parse) where
 
-import Data.Array.Unboxed ((!))
 import Nixon (Kind)
 import Nixon qualified as N
 import Relude
@@ -17,166 +16,227 @@ import Syntax hiding (children)
 -- Only calling nixon is IO; turning its tree into an @Expr@ is pure. That's done in full here: it lets go
 -- of nixon's tree, and cores that share an @Expr@ would each work out the parts that aren't yet.
 parse :: Source -> IO (Either [(Int, Text)] (Expr, [(Range, Text)]))
-parse src = evaluateNF . (>>= fromTree) =<< N.parse src.text
-  where
-    fromTree (t, problems) = case exprs (Doc src t) (N.children t 0) of
+parse src =
+  N.parse src.text >>= \case
+    Left errors -> pure (Left errors)
+    Right (t, problems) -> evaluateWHNF $ case exprs (Doc src t) (N.firstChildOf t 0) of
+      -- All of the expression is worked out with it: what's made here is strict, see 'collect'.
       [root] -> Right (root, [(Range begin end, message) | (begin, end, message) <- problems])
       _ -> Left [(0, "Expected one expression")]
 
 -- | The source with nixon's tree of it.
 data Doc = Doc Source N.Tree
 
-kind :: Doc -> Int -> Kind
-kind (Doc _ t) i = t.kinds ! i
+-- | An element of the tree. The ones after it in the same node follow from it, so it stands for
+-- those too, without a list of them. 'none' comes after the last.
+type Element = Int
 
-children :: Doc -> Int -> [Int]
-children (Doc _ t) = N.children t
+none :: Element
+none = -1
 
-textOf :: Doc -> Int -> Text
-textOf (Doc src t) i = slice src (N.startOf t i) (N.endOf t i)
+kind :: Doc -> Element -> Kind
+kind (Doc _ t) = N.kindOf t
 
--- | Where the element starts and ends, without the whitespace and comments before it.
--- nixon puts those in the next node, and nothing after the last token but at the end of the file.
-tight :: Doc -> Int -> Range
-tight (Doc _ t) i = Range (start i) (N.endOf t i)
+-- | The first element right inside the element.
+inside :: Doc -> Element -> Element
+inside (Doc _ t) = N.firstChildOf t
+
+after :: Doc -> Element -> Element
+after (Doc _ t) = N.nextSiblingOf t
+
+textOf :: Doc -> Element -> Text
+textOf (Doc src t) i = sliceToken src (N.startOf t i) (N.endOf t i)
+
+-- | Where the element starts and ends, without the whitespace and comments around it.
+rangeOf :: Doc -> Element -> Range
+rangeOf (Doc _ t) i = Range (N.startOf t i) (N.endOf t i)
+
+-- | The first element that the condition holds for, from the given one on.
+seek :: Doc -> (Kind -> Bool) -> Element -> Element
+seek d found = go
   where
-    start j
-      | t.kinds ! j < KRoot = N.startOf t j
-      | otherwise = maybe (N.startOf t j) start (firstSolid (N.firstChildOf t j))
-    firstSolid c
-      | c < 0 = Nothing
-      | N.isTrivia (t.kinds ! c) = firstSolid (N.nextSiblingOf t c)
-      | otherwise = Just c
+    go i
+      | i == none || found (kind d i) = i
+      | otherwise = go (after d i)
+{-# INLINE seek #-}
 
--- | The elements, without whitespace and comments.
-solid :: Doc -> [Int] -> [Int]
-solid d = filter (not . N.isTrivia . kind d)
+-- | The first element of the kind, from the given one on.
+firstOf :: Doc -> Kind -> Element -> Maybe Element
+firstOf d k i = if found == none then Nothing else Just found
+  where
+    found = seek d (== k) i
 
-ofKind :: Doc -> Kind -> [Int] -> [Int]
-ofKind d k = filter ((== k) . kind d)
+has :: Doc -> Kind -> Element -> Bool
+has d k = isJust . firstOf d k
+
+-- | What the function makes of the elements from the given one on. The list is worked out in full.
+collect :: Doc -> (Element -> Maybe a) -> Element -> [a]
+collect d f = go
+  where
+    go i
+      | i == none = []
+      | otherwise = case f i of
+          Nothing -> go (after d i)
+          Just !x -> let !rest = go (after d i) in x : rest
+{-# INLINE collect #-}
 
 -- | Every node from 'KErrorNode' on is an expression, but for these.
 isExpr :: Kind -> Bool
 isExpr k = k >= KErrorNode && k /= KInterpolation && (k < KBinding || k > KInherit) && k /= KFormalSet && k /= KFormal
 
 -- | The expressions among the elements.
-exprs :: Doc -> [Int] -> [Expr]
-exprs d cs = [expr d c | c <- cs, isExpr (kind d c)]
+exprs :: Doc -> Element -> [Expr]
+exprs d = collect d (\i -> if isExpr (kind d i) then Just (expr d i) else Nothing)
 
-expr :: Doc -> Int -> Expr
-expr d i = case (kind d i, exprs d cs) of
-  (KParenthesized, [inner]) -> inner{extent = r}
-  (KLiteral, _) -> case solid d cs of
-    [token] | kind d token == KIdentifier -> mk (NVar (textOf d token))
-    [token] | kind d token == KUri -> mk (NUri (textOf d token))
-    [token] | kind d token == KSearchPath -> mk (NSearchPath (textOf d token))
-    _ -> mk (NLit [])
-  (KPathExpression, _) -> mk (NLit (interpolated d cs))
-  (KString, _) -> mk (NStr plain parts)
-    where
-      parts = interpolated d cs
-      plain = if null parts then Just (stringText d i) else Nothing
-  (KList, items) -> mk (NList items)
-  (KAttributeSet, _) -> mk (NSet (not (null (ofKind d KRecKeyword cs))) (bindings d cs))
-  (KLegacyLet, _) -> mk (NLegacyLet (bindings d cs))
-  (KLetIn, [body]) -> mk (NLet (bindings d cs) body)
-  (KIfThenElse, [c, yes, no]) -> mk (NIf c yes no)
-  (KWith, [scope, body]) -> mk (NWith scope body)
-  (KLambda, [body]) | Just ps <- params d cs -> mk (NAbs ps body)
-  (KApply, [f, x]) -> mk (NApp f x)
-  (KSelect, x : fallback) | [path] <- ofKind d KAttributePath cs -> mk (NSelect x (keys d path) (listToMaybe fallback))
-  (KHasAttribute, [x]) | [path] <- ofKind d KAttributePath cs -> mk (NHasAttr x (keys d path))
-  (KUnaryOperation, [x]) -> mk (NUnary (operator d cs) x)
-  (KBinaryOperation, [a, b]) -> mk (NBinary (operator d cs) a b)
-  (_, parts) -> mk (NOther parts)
+-- | The first expression among the elements.
+firstExpr :: Doc -> Element -> Maybe Expr
+firstExpr d i = if found == none then Nothing else let !e = expr d found in Just e
   where
-    cs = children d i
-    r = tight d i
-    mk = Expr r r
+    found = seek d isExpr i
+{-# INLINE firstExpr #-}
+
+-- | The first two expressions among the elements.
+firstTwo :: Doc -> Element -> Maybe (Expr, Expr)
+firstTwo d i
+  | a == none || b == none = Nothing
+  | otherwise = Just (expr d a, expr d b)
+  where
+    a = seek d isExpr i
+    b = if a == none then none else seek d isExpr (after d a)
+{-# INLINE firstTwo #-}
+
+expr :: Doc -> Element -> Expr
+expr d i = case kind d i of
+  KParenthesized | Just inner <- firstExpr d start -> inner{extent = r}
+  KLiteral | start /= none -> mk $ case kind d start of
+    KIdentifier -> NVar (textOf d start)
+    KUri -> NUri (textOf d start)
+    KSearchPath -> NSearchPath (textOf d start)
+    _ -> NLit []
+  KPathExpression -> mk (NLit (interpolated d start))
+  KString -> mk $ case interpolated d start of
+    [] -> NStr (Just (stringText d i)) []
+    parts -> NStr Nothing parts
+  KList -> mk (NList (exprs d start))
+  KAttributeSet -> mk (NSet (has d KRecKeyword start) (bindings d start))
+  KLegacyLet -> mk (NLegacyLet (bindings d start))
+  KLetIn | Just body <- firstExpr d start -> mk (NLet (bindings d start) body)
+  KIfThenElse | [c, yes, no] <- exprs d start -> mk (NIf c yes no)
+  KWith | Just (scope, body) <- firstTwo d start -> mk (NWith scope body)
+  KLambda | Just body <- firstExpr d start, Just ps <- params d start -> mk (NAbs ps body)
+  KApply | Just (f, x) <- firstTwo d start -> mk (NApp f x)
+  KSelect | Just x <- firstExpr d start, Just path <- firstOf d KAttributePath start -> mk (NSelect x (pathOf d path) (firstExpr d (after d path)))
+  KHasAttribute | Just x <- firstExpr d start, Just path <- firstOf d KAttributePath start -> mk (NHasAttr x (pathOf d path))
+  KUnaryOperation | Just x <- firstExpr d start -> mk (NUnary (operator d start) x)
+  KBinaryOperation | Just (a, b) <- firstTwo d start -> mk (NBinary (operator d start) a b)
+  _ -> mk (NOther (exprs d start))
+  where
+    start = inside d i
+    r = rangeOf d i
+    mk node = Expr{range = r, extent = r, node}
 
 -- | The text of the first token, like the @++@ of @a ++ b@.
-operator :: Doc -> [Int] -> Text
-operator d cs = maybe "" (textOf d) (find ((< KRoot) . kind d) (solid d cs))
+operator :: Doc -> Element -> Text
+operator d i = if token == none then "" else textOf d token
+  where
+    token = seek d (< KRoot) i
 
 -- | What the @${...}@ of a string or path hold.
-interpolated :: Doc -> [Int] -> [Expr]
-interpolated d cs = foldMap (exprs d . children d) (ofKind d KInterpolation cs)
+interpolated :: Doc -> Element -> [Expr]
+interpolated d i
+  | found == none = []
+  | otherwise = let !rest = interpolated d (after d found) in foldr (\x !others -> x : others) rest (exprs d (inside d found))
+  where
+    found = seek d (== KInterpolation) i
 
 -- | The text of a string, without what's interpolated.
-stringText :: Doc -> Int -> Text
-stringText d = foldMap (textOf d) . ofKind d KStringFragment . children d
+stringText :: Doc -> Element -> Text
+stringText d i = mconcat (collect d (\c -> if kind d c == KStringFragment then Just (textOf d c) else Nothing) (inside d i))
 
-keys :: Doc -> Int -> [Key]
-keys d path = mapMaybe key (solid d (children d path))
+-- | The attribute path of the element.
+pathOf :: Doc -> Element -> Path
+pathOf d i
+  | seek d (\k -> k == KString || k == KInterpolation) start == none = Names (collect d (\c -> if isName c then Just (textOf d c) else Nothing) start)
+  | otherwise = Computed (collect d key start)
   where
+    start = inside d i
+    isName c = kind d c == KIdentifier || kind d c == KOrKeyword
     key c
-      | kind d c == KIdentifier || kind d c == KOrKeyword = Just (StaticKey (textOf d c))
-      | kind d c == KString = Just (DynamicKey (interpolated d (children d c)))
-      | kind d c == KInterpolation = Just (DynamicKey (exprs d (children d c)))
+      | isName c = Just (StaticKey (textOf d c))
+      | kind d c == KString = Just (DynamicKey (interpolated d (inside d c)))
+      | kind d c == KInterpolation = Just (DynamicKey (exprs d (inside d c)))
       | otherwise = Nothing
 
-bindings :: Doc -> [Int] -> [Binding]
-bindings d = mapMaybe binding
-  where
-    binding c
-      | kind d c == KBinding
-      , [path] <- ofKind d KAttributePath cs
-      , [value] <- exprs d cs =
-          Just (NamedVar (keys d path) value (tight d c))
-      | kind d c == KInherit =
+bindings :: Doc -> Element -> [Binding]
+bindings d = collect d $ \i ->
+  let start = inside d i
+   in case kind d i of
+        KBinding
+          | Just path <- firstOf d KAttributePath start
+          , Just value <- firstExpr d start ->
+              Just (NamedVar (pathOf d path) value (rangeOf d i))
+        KInherit ->
           -- Quoted names are expressions too, so the scope is looked for in the parentheses.
-          let (scope, names) = case break ((== KRightParen) . kind d) cs of
-                (inParens, _ : afterParens) -> (listToMaybe (exprs d inParens), afterParens)
-                (_, []) -> (Nothing, cs)
-           in Just (Inherit scope (mapMaybe inheritedName names) (tight d c))
-      | otherwise = Nothing
-      where
-        cs = children d c
-    inheritedName c
-      | kind d c == KIdentifier || kind d c == KOrKeyword = Just (textOf d c, tight d c)
-      | kind d c == KString = Just (stringText d c, tight d c)
-      -- Only a string can be in it.
-      | kind d c == KInterpolation = Just (foldMap (stringText d) (ofKind d KString (children d c)), tight d c)
-      | otherwise = Nothing
-
--- | The parameters of a lambda, before its @:@.
-params :: Doc -> [Int] -> Maybe Params
-params d cs = case before of
-  [arg] | kind d arg == KIdentifier -> Just (Param (textOf d arg))
-  _ -> do
-    set <- find ((== KFormalSet) . kind d) before
-    firstParam <- viaNonEmpty head before
-    lastParam <- viaNonEmpty last before
-    let setChildren = children d set
-        name = find ((== KIdentifier) . kind d) before
-        args = name <&> \n -> (textOf d n, if (tight d n).begin < (tight d set).begin then Range (tight d n).begin (tight d set).begin else Range (tight d set).end (tight d n).end)
-    pure
-      . ParamSet
-      $ SetParams
-        { formals = formals d (solid d setChildren)
-        , variadic = not (null (ofKind d KEllipsis setChildren))
-        , args
-        , whole = Range (tight d firstParam).begin (tight d lastParam).end
-        }
+          let (scope, names) = case firstOf d KRightParen start of
+                Just paren -> (firstExpr d start, after d paren)
+                Nothing -> (Nothing, start)
+           in Just (Inherit scope (collect d inheritedName names) (rangeOf d i))
+        _ -> Nothing
   where
-    before = takeWhile ((/= KColon) . kind d) (solid d cs)
+    inheritedName c = case kind d c of
+      KIdentifier -> Just (named (textOf d c))
+      KOrKeyword -> Just (named (textOf d c))
+      KString -> Just (named (stringText d c))
+      -- Only a string can be in it.
+      KInterpolation -> Just (named (maybe "" (stringText d) (firstOf d KString (inside d c))))
+      _ -> Nothing
+      where
+        named !name = let !r = rangeOf d c in (name, r)
+
+-- | The parameters of a lambda, from its first element, before its @:@.
+params :: Doc -> Element -> Maybe Params
+params d start
+  | kind d start == KIdentifier, colon == after d start = Just (Param (textOf d start))
+  | otherwise = do
+      set <- firstOf d KFormalSet start
+      let r = rangeOf d set
+          args = do
+            name <- firstOf d KIdentifier start
+            let !text = textOf d name
+                !place = rangeOf d name
+                !removal = if place.begin < r.begin then Range place.begin r.begin else Range r.end place.end
+            pure (text, removal)
+          lastEnd = foldl' max 0 (collect d (\i -> if i < colon then Just (rangeOf d i).end else Nothing) start)
+      Just
+        . ParamSet
+        $ SetParams
+          { formals = formals d (inside d set)
+          , variadic = has d KEllipsis (inside d set)
+          , args
+          , whole = Range (rangeOf d start).begin lastEnd
+          }
+  where
+    colon = seek d (== KColon) start
 
 -- | The formals of @{ a, b ? 1 }@, each removed with the comma after it, or else the one before.
-formals :: Doc -> [Int] -> [Formal]
-formals d items = [formal f prev next | (prev, f, next) <- zip3 (Nothing : map Just items) items (map Just (drop 1 items) <> [Nothing]), kind d f == KFormal]
+formals :: Doc -> Element -> [Formal]
+formals d = go none
   where
-    comma = mfilter ((== KComma) . kind d)
-    formal f prev next =
+    go before i
+      | i == none = []
+      | kind d i == KFormal = let !f = formal before i (after d i); !rest = go i (after d i) in f : rest
+      | otherwise = go i (after d i)
+    isComma i = i /= none && kind d i == KComma
+    formal before i next =
       Formal
-        { name = maybe "" (textOf d) (viaNonEmpty head (ofKind d KIdentifier cs))
-        , defaultValue = listToMaybe (exprs d cs)
-        , removal = case (comma next, comma prev) of
-            (Just c, _) -> Range (tight d f).begin (tight d c).end
-            (Nothing, Just c) -> Range (tight d c).begin (tight d f).end
-            (Nothing, Nothing) -> tight d f
+        { name = maybe "" (textOf d) (firstOf d KIdentifier (inside d i))
+        , defaultValue = firstExpr d (inside d i)
+        , removal =
+            if
+              | isComma next -> Range (rangeOf d i).begin (rangeOf d next).end
+              | isComma before -> Range (rangeOf d before).begin (rangeOf d i).end
+              | otherwise -> rangeOf d i
         }
-      where
-        cs = children d f
 
 -- The kinds parsing looks at, from nixon.h's NIXON_SYNTAX_ constants.
 pattern KIdentifier, KUri, KSearchPath, KOrKeyword, KRecKeyword, KComma, KColon, KEllipsis, KRightParen, KStringFragment :: Kind
